@@ -10,7 +10,6 @@ import importlib.util
 import inspect
 import json
 import os
-import secrets
 import shutil
 import sys
 import tempfile
@@ -58,34 +57,32 @@ def evaluate(version: str) -> dict:
     common = _common()
     config = _config()
     work = tempfile.mkdtemp(prefix="c3-judge-")
-    # The result goes to a folder of its own, outside the child's TMPDIR, under a name nobody can guess.
-    results = tempfile.mkdtemp(prefix="c3-result-")
     try:
         task = os.path.join(work, "task")
         why = common.overlay(version, os.path.join(HERE, "original"), config["editable"], task)
         if why is not None:
             return common.result(None, config, "rejected", why)
-        out = os.path.join(results, secrets.token_hex(16) + ".json")
         program = os.path.join(task, config["program"])
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": work}
-        command = [sys.executable, os.path.join(HERE, "entry.py"), CHILD_FLAG, task, config["evaluator"], program, out]
-        code, stdout, stderr = common.run_child(command, task, config["timeout_seconds"], env)
-        tail = common.output_tail(stdout, stderr)
-        if code is None:
+        # The child gets the result descriptor's number as its last argument (run_child_with_result appends it).
+        command = [sys.executable, os.path.join(HERE, "entry.py"), CHILD_FLAG, task, config["evaluator"], program]
+        run = common.run_child_with_result(command, task, config["timeout_seconds"], env)
+        tail = common.output_tail(run.stdout, run.stderr)
+        if run.lost:
+            return common.result(None, config, "crashed", f"{common.LOST}.\n{tail}")
+        if run.timed_out:
             return common.result(None, config, "timeout",
                                  f"the evaluation ran longer than {config['timeout_seconds']} s and was stopped.\n{tail}")
-        if code != 0:      # a result file is trusted only from a child that finished normally
-            return common.result(None, config, "crashed", f"the evaluator exited with code {code}.\n{tail}")
-        try:
-            with open(out, encoding="utf-8") as handle:
-                data = json.load(handle)
-            metrics, artifacts = data["metrics"], data["artifacts"]
-        except (OSError, ValueError, KeyError, TypeError):
+        if run.code != 0:      # a result is trusted only from a child that finished normally
+            return common.result(None, config, "crashed", f"the evaluator exited with code {run.code}.\n{tail}")
+        data = common.first_document(run.result)
+        if not (isinstance(data, dict) and isinstance(data.get("metrics"), dict)
+                and isinstance(data.get("artifacts"), dict)):
             return common.result(None, config, "crashed", f"the evaluator exited without a result.\n{tail}")
+        metrics, artifacts = data["metrics"], data["artifacts"]
         return common.result(_score(metrics.get(config["metric"])), config, "valid", _feedback(metrics, artifacts))
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(results, ignore_errors=True)
 
 
 # --- The child: runs in its own process, in the overlaid task folder ------------------------------------------------
@@ -100,7 +97,7 @@ def _plain(value):
         return str(value)
 
 
-def _child(task: str, evaluator: str, program: str, out: str) -> None:
+def _child(task: str, evaluator: str, program: str, result_fd: int) -> None:
     sys.path[0] = task              # replaces this file's folder, as OpenEvolve puts the evaluator's folder first
     spec = importlib.util.spec_from_file_location("evaluation_module", os.path.join(task, evaluator))
     module = importlib.util.module_from_spec(spec)
@@ -119,18 +116,14 @@ def _child(task: str, evaluator: str, program: str, out: str) -> None:
         raise TypeError(f"evaluate returned {type(returned).__name__}, not a dictionary or an EvaluationResult")
     data = {"metrics": {str(k): _plain(v) for k, v in dict(metrics).items()},
             "artifacts": {str(k): v for k, v in dict(artifacts).items() if isinstance(v, str)}}
-    try:
-        os.unlink(out)          # a file planted at this path is replaced, never written through
-    except FileNotFoundError:
-        pass
-    descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with open(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(data, handle)
+    _common().send_result(result_fd, data)
 
 
 if __name__ == "__main__" and len(sys.argv) == 6 and sys.argv[1] == CHILD_FLAG:
+    # First, before any repo code runs: no process the evaluator starts may inherit the result descriptor.
+    _result_fd = _common().claim_result_fd(sys.argv[5])
     try:
-        _child(*sys.argv[2:])
+        _child(sys.argv[2], sys.argv[3], sys.argv[4], _result_fd)
     except BaseException:
         traceback.print_exc()
         sys.exit(1)

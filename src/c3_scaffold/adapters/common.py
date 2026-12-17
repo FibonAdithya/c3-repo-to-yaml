@@ -3,14 +3,17 @@
 Standard library only, Python 3.12. A c3 job's root file system can be read-only, so everything this file creates goes
 under `tempfile.gettempdir()`.
 """
+import json
 import math
 import os
 import posixpath
+import select
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 
 STATUSES = ("valid", "invalid", "timeout", "crashed", "rejected")
 OUTPUT_KEPT = 65536          # bytes of the end of the child's stdout and stderr that are read back
@@ -89,33 +92,151 @@ def kill_group(child: subprocess.Popen, group: int | None) -> None:
         child.kill()
 
 
+RESULT_LIMIT = 4 * 1024 * 1024  # bytes of the result channel that are kept; the rest is read and dropped
+DRAIN_AFTER_KILL = 3.0          # seconds to wait for the end of the result channel after the group kill
+POLL_SECONDS = 0.01             # how often to check for the child's exit when pidfd_open is not available
+LOST = "the judge process could not wait for its child, because something else reaped it"
+
+
+@dataclass
+class ChildRun:
+    code: int | None        # the exit code; None after a timeout or when the child was lost
+    stdout: str
+    stderr: str
+    timed_out: bool
+    lost: bool              # something else reaped the child, so its exit code and result are unknown
+    result: bytes | None    # what the child sent on its result channel; None without a channel
+
+
 def _exited(pid: int) -> bool:
     """True when the child has exited. WNOWAIT leaves it unreaped, so its pid and group id stay reserved."""
     return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
+def _pidfd(pid: int) -> int | None:
+    """A descriptor that becomes readable when the child exits (Linux 5.3 and later), or None."""
+    try:
+        return os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        return None
+
+
+def _read(fd: int, kept: bytearray) -> bool:
+    """Read what is ready on `fd` into `kept` (up to RESULT_LIMIT). True at end of file."""
+    block = os.read(fd, 65536)
+    if block and len(kept) < RESULT_LIMIT:
+        kept.extend(block[:RESULT_LIMIT - len(kept)])
+    return not block
+
+
+def _run(command: list[str], cwd: str, seconds: int, env: dict, channel: bool) -> ChildRun:
+    read_fd = write_fd = None
+    if channel:
+        # The result travels over a pipe, not a file, so there is no path that a process the evaluator starts could
+        # find and overwrite, and the child stops its write end from being inherited. A process of the same user can
+        # still open /proc/<pid>/fd/<n> or attach with ptrace: that is the spec's known gap (submitted code runs as
+        # the same user as the judge), and we do not defend against it.
+        read_fd, write_fd = os.pipe()
+        command = [*command, str(write_fd)]
+    kept = bytearray()
+    at_end = not channel
+    timed_out = lost = False
+    code: int | None = None
+    try:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                         stderr=err, start_new_session=True, pass_fds=() if write_fd is None else (write_fd,))
+            finally:
+                if write_fd is not None:
+                    os.close(write_fd)          # the child holds the only write end
+            try:
+                group: int | None = os.getpgid(child.pid)  # the child is not reaped yet, so the id is its own
+            except ProcessLookupError:
+                group = None
+            pidfd = _pidfd(child.pid)
+            deadline = time.monotonic() + seconds
+            try:
+                while True:
+                    try:
+                        if _exited(child.pid):
+                            break
+                    except ChildProcessError:
+                        lost = True
+                        break
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        timed_out = True
+                        break
+                    watch = ([] if pidfd is None else [pidfd]) + ([] if at_end else [read_fd])
+                    wait = left if pidfd is not None else min(left, POLL_SECONDS)
+                    if not watch:
+                        time.sleep(wait)
+                        continue
+                    ready, _, _ = select.select(watch, [], [], wait)
+                    if read_fd is not None and read_fd in ready:
+                        at_end = _read(read_fd, kept)
+            finally:
+                # On exit, timeout or any exception: kill what the child left behind, then reap the child. When the
+                # child was lost its group id is no longer reserved, so no signal is sent.
+                if pidfd is not None:
+                    os.close(pidfd)
+                if not lost:
+                    kill_group(child, group)
+                    code = child.wait()
+            if not lost:
+                end = time.monotonic() + DRAIN_AFTER_KILL
+                while not at_end and time.monotonic() < end:
+                    ready, _, _ = select.select([read_fd], [], [], end - time.monotonic())
+                    if ready:
+                        at_end = _read(read_fd, kept)
+            stderr = _tail(err) + (f"\n{LOST}\n" if lost else "")
+            return ChildRun(None if timed_out or lost else code, _tail(out), stderr, timed_out, lost,
+                            bytes(kept) if channel and not lost else (b"" if channel else None))
+    finally:
+        if read_fd is not None:
+            os.close(read_fd)
+
+
 def run_child(command: list[str], cwd: str, seconds: int, env: dict) -> tuple[int | None, str, str]:
-    """Run `command` in a new session. Return its exit code (None when it ran longer than `seconds`) and the end of its
-    stdout and stderr. When the child exits or times out, its process group is killed before the child is reaped, so
-    no process it left behind keeps running."""
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                 start_new_session=True)
-        try:
-            group: int | None = os.getpgid(child.pid)      # the child is not reaped yet, so the id is its own
-        except ProcessLookupError:
-            group = None
-        deadline = time.monotonic() + seconds
-        timed_out = False
-        while not _exited(child.pid):
-            left = deadline - time.monotonic()
-            if left <= 0:
-                timed_out = True
-                break
-            time.sleep(min(0.05, left))
-        kill_group(child, group)
-        code = child.wait()
-        return (None if timed_out else code), _tail(out), _tail(err)
+    """Run `command` in a new session. Return its exit code (None when it ran longer than `seconds`, or was reaped by
+    something else) and the end of its stdout and stderr. When the child exits or times out, its process group is
+    killed before the child is reaped, so no process it left behind keeps running."""
+    run = _run(command, cwd, seconds, env, channel=False)
+    return run.code, run.stdout, run.stderr
+
+
+def run_child_with_result(command: list[str], cwd: str, seconds: int, env: dict) -> ChildRun:
+    """`run_child` with a result channel: the child gets the write end of a pipe, whose number is appended to
+    `command`, and sends one JSON document on it with `send_result`. Use the result only when `code` is 0."""
+    return _run(command, cwd, seconds, env, channel=True)
+
+
+def claim_result_fd(text: str) -> int:
+    """In the child, before any repo code runs: the result descriptor, made non-inheritable so that no process the
+    evaluator starts gets it."""
+    fd = int(text)
+    os.set_inheritable(fd, False)
+    return fd
+
+
+def send_result(fd: int, document) -> None:
+    """In the child: send one JSON document on the result descriptor and close it."""
+    data = memoryview(json.dumps(document).encode("utf-8"))
+    try:
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
+
+
+def first_document(data: bytes | None):
+    """The first JSON document in `data`, or None when there is none."""
+    try:
+        text = (data or b"").decode("utf-8").lstrip()
+        return json.JSONDecoder().raw_decode(text)[0] if text else None
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
 
 
 def objective_name(config: dict) -> str:

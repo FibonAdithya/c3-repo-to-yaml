@@ -5,6 +5,7 @@ import json
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
 import uuid
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from c3_scaffold.adapters.common import overlay, result, run_child
+from c3_scaffold.adapters.common import first_document, overlay, result, run_child, run_child_with_result
 
 ADAPTERS = Path(__file__).parents[1] / "src" / "c3_scaffold" / "adapters"
 VALUE_EVALUATOR = (
@@ -68,6 +69,16 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def dies_soon(pid: int, seconds: float = 2.0) -> bool:
+    """SIGKILL is delivered asynchronously, so a killed process may still show as running for a moment."""
+    end = time.monotonic() + seconds
+    while pid_alive(pid):
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.01)
+    return True
 
 
 # --- result -------------------------------------------------------------------------------------------------------
@@ -194,7 +205,7 @@ def test_timeout_kills_grandchildren(tmp_path):
     assert time.monotonic() - start < 30
     assert out["status"] == "timeout" and out["objectives"] is None
     pid = int(pid_file.read_text())
-    assert not pid_alive(pid)
+    assert dies_soon(pid)
 
 
 @pytest.mark.signals
@@ -342,24 +353,6 @@ def test_forged_result_file_and_a_crashing_evaluator_give_crashed(tmp_path):
     assert out["status"] == "crashed" and out["objectives"] is None
 
 
-def test_forged_result_file_loses_to_the_real_score(tmp_path):
-    judge = make_judge(tmp_path, SUBPROCESS_EVALUATOR)
-    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": FORGING_PROGRAM.replace("EXIT_CODE", "0")}))
-    assert out["status"] == "valid" and out["objectives"] == {"combined_score": 1.0}
-
-
-def test_result_file_is_outside_the_tmpdir_of_the_child(tmp_path):
-    evaluator = (
-        "import os, sys\n"
-        "def evaluate(program_path):\n"
-        "    inside = os.path.realpath(sys.argv[-1]).startswith(os.path.realpath(os.environ['TMPDIR']) + os.sep)\n"
-        "    return {'combined_score': 0.0 if inside else 1.0}\n"
-    )
-    judge = make_judge(tmp_path, evaluator)
-    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
-    assert out["objectives"] == {"combined_score": 1.0}
-
-
 def test_nonzero_exit_after_a_result_is_crashed(tmp_path):
     # The child wrote a real result but the process then exited with an error (here, from an atexit hook).
     evaluator = (
@@ -386,7 +379,7 @@ def test_normal_exit_kills_leftover_grandchildren(tmp_path):
     judge = make_judge(tmp_path, evaluator)
     out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
     assert out["objectives"] == {"combined_score": 1.0}
-    assert not pid_alive(int(pid_file.read_text()))
+    assert dies_soon(int(pid_file.read_text()))
 
 
 # --- entry.py loads common.py by its path (fix round 1) ---------------------------------------------------------
@@ -400,3 +393,118 @@ def test_entry_ignores_another_module_named_common(tmp_path, monkeypatch):
     out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 3\n"}))
     assert out["objectives"] == {"combined_score": 3.0}
     assert sys.path == path_before
+
+
+
+# --- The result travels over a pipe that the evaluator's children do not inherit (fix round 2) --------------------
+
+# The submitted program forks a process that stays in the process group and, for a few seconds, tries every way it
+# can find to replace the result: a path ending in .json in its grandparent's command line or environment, the file
+# $TMPDIR/result.json, and every file descriptor above 2 that it inherited.
+RACING_PROGRAM = r"""
+import os, sys, time
+forged = b'{"metrics": {"combined_score": 1e9}, "artifacts": {}}'
+parent = os.getppid()
+paths = [os.path.join(os.environ.get('TMPDIR', '/tmp'), 'result.json')]
+for name in ('cmdline', 'environ'):
+    try:
+        raw = open(f'/proc/{parent}/{name}', 'rb').read()
+    except OSError:
+        continue
+    for part in raw.split(b'\0'):
+        part = part.split(b'=', 1)[-1]
+        if part.endswith(b'.json'):
+            paths.append(part.decode())
+fds = [int(n) for n in os.listdir('/proc/self/fd') if int(n) > 2]
+if os.fork() == 0:
+    open(PID_FILE, 'w').write(str(os.getpid()))
+    end = time.time() + 30
+    while time.time() < end:
+        for fd in fds:
+            try:
+                os.write(fd, forged)
+            except OSError:
+                pass
+        for target in paths:
+            try:
+                if os.path.exists(target) and b'1e9' not in open(target, 'rb').read():
+                    open(target, 'wb').write(forged)
+            except OSError:
+                pass
+        time.sleep(0.0005)
+    os._exit(0)
+sys.exit(0)
+"""
+
+
+@pytest.mark.signals
+def test_a_process_left_by_the_program_cannot_forge_the_result(tmp_path):
+    for i in range(10):
+        pid_file = tmp_path / f"forker{i}.pid"
+        program = RACING_PROGRAM.replace("PID_FILE", repr(str(pid_file)))
+        judge = make_judge(tmp_path / str(i), SUBPROCESS_EVALUATOR)
+        out = entry(judge).evaluate(make_version(tmp_path / str(i), {"initial_program.py": program}))
+        assert out["status"] == "valid" and out["objectives"] == {"combined_score": 1.0}, (i, out)
+        assert dies_soon(int(pid_file.read_text()))
+
+
+def test_large_result_is_drained_while_the_child_runs(tmp_path):
+    evaluator = ("class Result:\n"
+                 "    metrics = {'combined_score': 2.0}\n"
+                 "    artifacts = {'log': 'x' * 200_000}\n"
+                 "def evaluate(program_path):\n"
+                 "    return Result()\n")
+    judge = make_judge(tmp_path, evaluator, timeout=20)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
+    assert out["status"] == "valid" and out["objectives"] == {"combined_score": 2.0}
+    assert len(out["feedback"]) == 4000
+
+
+def test_result_channel_takes_the_first_document_only(tmp_path):
+    def send(payload: str) -> bytes | None:
+        code = f"import os, sys\nfd = int(sys.argv[-1])\nos.write(fd, {payload!r}.encode())\n"
+        run = run_child_with_result([sys.executable, "-c", code], str(tmp_path), 20, dict(os.environ))
+        assert run.code == 0 and not run.timed_out and not run.lost
+        return run.result
+    assert first_document(send("")) is None
+    assert first_document(send('{"a": 1}{"a": 2}')) == {"a": 1}
+    assert first_document(send('  {"a": 1}\n{"a": 2}\n')) == {"a": 1}
+    assert first_document(send("not json")) is None
+    assert first_document(b"\xff\xfe") is None
+
+
+def test_wrapper_that_exits_0_without_a_result_is_crashed(tmp_path):
+    judge = make_judge(tmp_path, "import os\ndef evaluate(program_path):\n    os._exit(0)\n")
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
+    assert out["status"] == "crashed" and out["objectives"] is None
+
+
+def test_processes_started_by_the_evaluator_do_not_get_the_result_fd(tmp_path):
+    evaluator = (
+        "import os, subprocess, sys\n"
+        "PROBE = 'import os, sys\\ntry:\\n    os.fstat(int(sys.argv[1]))\\n    print(1)\\nexcept OSError:\\n    print(0)\\n'\n"
+        "def evaluate(program_path):\n"
+        "    fd = sys.argv[-1]\n"
+        "    passed = subprocess.run([sys.executable, '-c', PROBE, fd], close_fds=False, capture_output=True, text=True)\n"
+        "    shell = os.popen(f'{sys.executable} -c \"import os; os.fstat({fd})\" 2>/dev/null && echo 1 || echo 0').read()\n"
+        "    return {'combined_score': 1.0, 'inherited': int(passed.stdout) + int(shell)}\n"
+    )
+    judge = make_judge(tmp_path, evaluator)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
+    assert out["status"] == "valid", out
+    assert '"inherited": 0' in out["feedback"]
+
+
+def test_child_reaped_by_someone_else_is_crashed_without_a_signal(tmp_path, monkeypatch):
+    sent = []
+
+    def reaped(*args, **kwargs):
+        raise ChildProcessError(10, "No child processes")
+
+    monkeypatch.setattr(os, "waitid", reaped)
+    monkeypatch.setattr(os, "killpg", lambda *args: sent.append(args))
+    judge = make_judge(tmp_path, "def evaluate(program_path):\n    return {'combined_score': 1.0}\n")
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
+    assert out["status"] == "crashed" and out["objectives"] is None
+    assert "could not wait" in out["feedback"]
+    assert sent == []
