@@ -1,6 +1,5 @@
 """The evaluator adapter that runs on c3. Every test runs the real `evaluate` of a copied `judge/entry.py` on small
 made-up tasks in tmp_path; nothing here is from an analysed repo."""
-import importlib.util
 import json
 import math
 import os
@@ -9,12 +8,12 @@ import signal
 import sys
 import tempfile
 import time
-import uuid
 from pathlib import Path
 
 import pytest
 
 from c3_scaffold.adapters.common import first_document, overlay, result, run_child, run_child_with_result
+from helpers import assert_safe_group_kills, entry
 
 ADAPTERS = Path(__file__).parents[1] / "src" / "c3_scaffold" / "adapters"
 VALUE_EVALUATOR = (
@@ -53,14 +52,6 @@ def make_version(base: Path, files: dict[str, str]) -> str:
         (version / name).parent.mkdir(parents=True, exist_ok=True)
         (version / name).write_text(text, encoding="utf-8")
     return str(version)
-
-
-def entry(judge: Path):
-    """Import the copied entry.py the way c3 does: by its file, with its folder as the working place."""
-    spec = importlib.util.spec_from_file_location(f"entry_{uuid.uuid4().hex}", judge / "entry.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def pid_alive(pid: int) -> bool:
@@ -528,15 +519,6 @@ def test_normal_exit_asks_to_kill_only_the_childs_group(tmp_path, sent_signals):
     out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
     assert out["objectives"] == {"combined_score": 1.0}
     assert_safe_group_kills(list(sent_signals), os.getpgrp())
-
-
-def assert_safe_group_kills(calls: list[tuple[str, int, int]], own_group: int) -> None:
-    """Exactly one killpg, of a group id greater than 1 that is not our own, with SIGKILL."""
-    assert len(calls) == 1, calls
-    [(name, group, number)] = calls
-    assert name == "killpg", calls
-    assert group > 1 and group != own_group, calls
-    assert number == signal.SIGKILL, calls
 
 
 def test_safe_group_kill_check_rejects_bad_ids():

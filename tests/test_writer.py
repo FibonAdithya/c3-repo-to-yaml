@@ -14,7 +14,7 @@ from c3_scaffold.cli import main
 from c3_scaffold.model import load, save
 from c3_scaffold.writer import function_timeout
 from c3_scaffold.yamlio import load_all
-from helpers import dangling, normalise
+from helpers import assert_safe_group_kills, dangling, entry, normalise
 
 ROOT = Path(__file__).parent / "fixtures" / "repos" / "openevolve"
 CP = ROOT / "examples" / "circle_packing"
@@ -293,7 +293,7 @@ def test_upload_limits_are_checked(tmp_path):
     assert report.startswith("Not ready") and "2,000 files" in report
 
 
-def test_generated_evaluator_scores_the_fixture_starter(tmp_path):
+def test_generated_evaluator_scores_the_fixture_starter(tmp_path, sent_signals):
     # A made-up task whose evaluator needs the standard library only, so this test always runs.
     repo = write(tmp_path / "repo", {
         "evaluator.py": ("import importlib.util, statistics\n"
@@ -310,16 +310,13 @@ def test_generated_evaluator_scores_the_fixture_starter(tmp_path):
                           "import json, sys; sys.path.insert(0, sys.argv[1]); import evaluator; "
                           "print(json.dumps(evaluator.evaluate(sys.argv[2])))",
                           str(repo), str(repo / "initial_program.py")], capture_output=True, text=True, check=True)
-    generated = subprocess.run([sys.executable, "-c",
-                                "import importlib.util, json, sys; "
-                                "spec = importlib.util.spec_from_file_location('entry', sys.argv[1]); "
-                                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); "
-                                "print(json.dumps(m.evaluate(sys.argv[2])))",
-                                str(out / "judge" / "entry.py"), str(out / "starter")],
-                               capture_output=True, text=True, check=True)
     expected = json.loads(own.stdout)["combined_score"]
-    got = json.loads(generated.stdout.splitlines()[-1])
+    # The generated evaluate kills its child's process group, so it runs in the test process, where the recorder of
+    # conftest.py applies. The repo's own evaluate above sends no signal, so it may run in another interpreter.
+    got = entry(out / "judge").evaluate(str(out / "starter"))
     assert got["status"] == "valid" and got["objectives"] == {"combined_score": expected}
+    if sent_signals.active:         # inside a private PID namespace the signal is real and nothing is recorded
+        assert_safe_group_kills(list(sent_signals), os.getpgrp())
 
 
 @pytest.mark.c3

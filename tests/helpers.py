@@ -1,7 +1,11 @@
-"""Helpers shared by the compiler tests: read c3's example files and bring documents to a form that can be compared."""
+"""Helpers shared by the tests: read c3's example files, bring documents to a form that can be compared, load a
+`judge/entry.py` in the test process, and check the group kills that the signal recorder of conftest.py saw."""
+import importlib.util
 import itertools
 import json
 import re
+import signal
+import uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -246,3 +250,21 @@ def dangling(docs: list[dict]) -> list[str]:
                     for key in _CONTEXT_USE.findall(node):
                         need(where, "context key", key, key in context)
     return sorted(set(found))
+
+
+def entry(judge: Path):
+    """Import a `judge/entry.py` the way c3 does: by its file, with its folder as the working place. Its `evaluate`
+    then runs in the test process, so the signal recorder of conftest.py applies to the kill of the child's group."""
+    spec = importlib.util.spec_from_file_location(f"entry_{uuid.uuid4().hex}", judge / "entry.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def assert_safe_group_kills(calls: list[tuple[str, int, int]], own_group: int) -> None:
+    """Exactly one killpg, of a group id greater than 1 that is not our own, with SIGKILL."""
+    assert len(calls) == 1, calls
+    [(name, group, number)] = calls
+    assert name == "killpg", calls
+    assert group > 1 and group != own_group, calls
+    assert number == signal.SIGKILL, calls
