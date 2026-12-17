@@ -7,9 +7,12 @@ group id can reach nothing outside it:
 
 Outside such a namespace no test may send a real signal. The autouse fixture `sent_signals` therefore replaces
 `os.killpg` and `os.kill` with a recorder that sends nothing and appends (function name, id, signal) to a list.
-Inside a namespace it changes nothing.
+Inside a namespace it changes nothing. When a test asks it to SIGKILL or SIGTERM a process that is still running, the
+recorder raises instead of returning: a kill that is only recorded would leave the test waiting for that process
+forever, so such a test needs a real signal and must carry the `signals` marker.
 """
 import os
+import signal
 from pathlib import Path
 
 import pytest
@@ -23,6 +26,19 @@ def _in_private_pid_namespace() -> bool:
     except OSError:
         return False
     return first not in HOST_INIT_NAMES
+
+
+KILLING = (signal.SIGKILL, signal.SIGTERM)
+
+
+def _running(pid: int) -> bool:
+    """True when /proc/<pid>/stat exists and the process is not a zombie. The state is the first field after the
+    last `)`, because the command name may hold spaces and parentheses."""
+    try:
+        line = Path(f"/proc/{pid}/stat").read_text()
+    except (OSError, ValueError):
+        return False
+    return line.rsplit(")", 1)[1].split()[0] != "Z"
 
 
 class Recorder(list):
@@ -46,6 +62,10 @@ def sent_signals(monkeypatch: pytest.MonkeyPatch) -> Recorder:
     def recording(name: str):
         def send_nothing(target: int, signal_number: int) -> None:
             recorder.append((name, target, signal_number))
+            # For killpg the id is the group leader's pid. A leader that is gone or a zombie is the normal-exit path.
+            if signal_number in KILLING and target > 0 and _running(target):
+                raise RuntimeError(f"this test asked os.{name} to stop the running process {target}; it needs a real "
+                                   "signal, so it must carry the `signals` marker and run in a private PID namespace")
         return send_nothing
 
     monkeypatch.setattr(os, "killpg", recording("killpg"))

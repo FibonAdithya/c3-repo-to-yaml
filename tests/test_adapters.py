@@ -527,8 +527,43 @@ def test_normal_exit_asks_to_kill_only_the_childs_group(tmp_path, sent_signals):
     judge = make_judge(tmp_path, "def evaluate(program_path):\n    return {'combined_score': 1.0}\n")
     out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
     assert out["objectives"] == {"combined_score": 1.0}
-    [(name, group, number)] = sent_signals
-    assert name == "killpg" and group > 1 and group != os.getpgrp() and number == signal.SIGKILL
+    assert_safe_group_kills(list(sent_signals), os.getpgrp())
+
+
+def assert_safe_group_kills(calls: list[tuple[str, int, int]], own_group: int) -> None:
+    """Exactly one killpg, of a group id greater than 1 that is not our own, with SIGKILL."""
+    assert len(calls) == 1, calls
+    [(name, group, number)] = calls
+    assert name == "killpg", calls
+    assert group > 1 and group != own_group, calls
+    assert number == signal.SIGKILL, calls
+
+
+def test_safe_group_kill_check_rejects_bad_ids():
+    # Data only: nothing is signalled and no code is changed.
+    own = 4242
+    assert_safe_group_kills([("killpg", 5000, signal.SIGKILL)], own)
+    bad = [[("killpg", 0, signal.SIGKILL)], [("killpg", 1, signal.SIGKILL)], [("killpg", -1, signal.SIGKILL)],
+           [("killpg", own, signal.SIGKILL)], [("killpg", 5000, signal.SIGTERM)], [("kill", 5000, signal.SIGKILL)],
+           [], [("killpg", 5000, signal.SIGKILL), ("killpg", 5001, signal.SIGKILL)]]
+    for calls in bad:
+        with pytest.raises(AssertionError):
+            assert_safe_group_kills(calls, own)
+
+
+def test_recorder_refuses_to_pretend_a_running_process_was_killed(sent_signals):
+    if not sent_signals.active:
+        pytest.skip("inside a private PID namespace signals are real")
+    import subprocess
+    child = subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        with pytest.raises(RuntimeError, match="signals"):
+            os.kill(child.pid, signal.SIGKILL)
+        with pytest.raises(RuntimeError, match="signals"):
+            os.killpg(child.pid, signal.SIGTERM)        # the check reads /proc/<id>/stat, here cat's
+    finally:
+        child.stdin.close()                             # cat exits at end of input: no signal is needed
+        assert child.wait(timeout=10) == 0
 
 
 def test_a_forked_process_cannot_write_to_the_result_pipe(tmp_path):
