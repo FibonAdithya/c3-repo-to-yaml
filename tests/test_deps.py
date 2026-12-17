@@ -88,3 +88,17 @@ def test_dockerfile_quotes_each_requirement():
 def test_dockerfile_options_of_later_tasks_are_not_built(kwargs):
     with pytest.raises(NotImplementedError):
         dockerfile(["scipy"], **kwargs)
+
+
+def test_openevolve_import_is_added_to_requirements(tmp_path):
+    write(tmp_path, {"requirements.txt": "scipy\n",
+                     "evaluator.py": "import os\nfrom openevolve.evaluation_result import EvaluationResult\n"})
+    f = python_dependencies(tmp_path, [Path("evaluator.py")])
+    assert (f.value, f.status) == (["scipy", "openevolve"], "inferred")
+    assert "evaluator.py:2" in f.why and f.source == "requirements.txt:1"
+
+
+def test_openevolve_already_required_is_not_added_twice(tmp_path):
+    write(tmp_path, {"requirements.txt": "OpenEvolve>=0.2\n", "evaluator.py": "import openevolve\n"})
+    f = python_dependencies(tmp_path, [Path("evaluator.py")])
+    assert (f.value, f.status) == (["OpenEvolve>=0.2"], "read")

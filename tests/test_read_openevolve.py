@@ -122,8 +122,9 @@ def test_missing_combined_score_is_unresolved():
     assert e.problem["editable"].value == ["initial_program.rs"]
     assert e.settings["bins"].value == 8 and e.settings["inspirations"].value == 3
     assert "database.feature_dimensions" in [d["name"] for d in e.dropped]
-    assert e.problem["dependencies"].value == ["openevolve"]
-    assert e.problem["dependencies"].status == "inferred"
+    deps = e.problem["dependencies"]
+    assert (deps.value, deps.status) == (["numpy>=1.22.0", "openevolve"], "inferred")
+    assert "requirements.txt" in deps.why and "evaluator.py:10" in deps.why
 
 
 def test_two_starter_files_are_unresolved(tmp_path):
@@ -221,3 +222,32 @@ def test_several_configs_without_a_choice_raise():
     from c3_scaffold.model import ExperimentError
     with pytest.raises(ExperimentError, match="--config"):
         read_openevolve(ROOT, candidate(CP), None)
+
+
+def test_bad_yaml_values_leave_the_config_unresolved_not_a_crash(tmp_path):
+    for text, reason in (("max_iterations: 3\nfoo: 2001-13-45\n", "month"), ("a: &x [*x]\n", "recursive")):
+        write(tmp_path, {"evaluator.py": EVALUATOR, "initial_program.py": "x = 1\n", "config.yaml": text})
+        e = read_openevolve(tmp_path, Candidate("openevolve", Path("."), [Path("config.yaml")]), Path("config.yaml"))
+        for f in (e.loop["groups"], e.loop["stop_after"], e.problem["timeout_seconds"]):
+            assert f.status == "unresolved" and reason in f.why and "config.yaml" in f.why
+        assert e.problem["metric"].value == "combined_score"
+
+
+def test_secondary_model_without_weight_takes_openevolves_0_2(tmp_path):
+    write(tmp_path, {"evaluator.py": EVALUATOR, "initial_program.py": "x = 1\n",
+                     "config.yaml": "llm:\n  api_base: https://openrouter.ai/api/v1\n  primary_model: a/primary\n"
+                                    "  primary_model_weight: 0.5\n  secondary_model: b/secondary\n"})
+    e = read_openevolve(tmp_path, Candidate("openevolve", Path("."), [Path("config.yaml")]), Path("config.yaml"))
+    assert (e.settings["model"].value, e.settings["model"].source) == ("a/primary", "config.yaml:3")
+    assert "b/secondary" in [d["value"] for d in e.dropped]
+
+
+def test_secondary_model_with_weight_0_is_dropped_and_never_chosen(tmp_path):
+    write(tmp_path, {"evaluator.py": EVALUATOR, "initial_program.py": "x = 1\n",
+                     "config.yaml": "llm:\n  api_base: https://openrouter.ai/api/v1\n  primary_model: a/primary\n"
+                                    "  primary_model_weight: 0\n  secondary_model: b/secondary\n"
+                                    "  secondary_model_weight: 0\n"})
+    e = read_openevolve(tmp_path, Candidate("openevolve", Path("."), [Path("config.yaml")]), Path("config.yaml"))
+    assert e.settings["model"].value == "a/primary"
+    [d] = [d for d in e.dropped if d["value"] == "b/secondary"]
+    assert d["name"] == "llm.secondary_model" and "secondary_model_weight is 0" in d["why"]

@@ -80,7 +80,9 @@ def test_karpathy_program_with_one_marker_is_not_detected(tmp_path):
     assert detect(tmp_path) == []
 
 
-@pytest.mark.parametrize("content", [b"task: [\n", b"task: \xff\xfe\ngrader:\n  entrypoint: g\n"])
+@pytest.mark.parametrize("content", [b"task: [\n", b"task: \xff\xfe\ngrader:\n  entrypoint: g\n",
+                                     b"task: x\ndate: 2001-13-45\ngrader:\n  entrypoint: g\n",
+                                     b"task: &x [*x]\ngrader:\n  entrypoint: g\n"])
 def test_broken_task_yaml_is_skipped(tmp_path, content):
     write(tmp_path, {"bad/task.yaml": content, "good/task.yaml": CORAL_TASK})
     assert detect(tmp_path) == [Candidate("coral", Path("good"), [Path("task.yaml")])]

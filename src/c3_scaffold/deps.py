@@ -62,17 +62,46 @@ def _is_local(name: str, places: list[Path]) -> bool:
     return any((p / f"{name}.py").is_file() or (p / name).is_dir() for p in places)
 
 
+def _requirement_name(requirement: str) -> str:
+    match = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", requirement)
+    return re.sub(r"[-_.]+", "-", match.group(0)).lower() if match else ""
+
+
+def _with_openevolve(listed: Field, folder: Path, code: list[Path], root: Path) -> Field:
+    """`listed`, with `openevolve` added when the code imports it and the file does not name it."""
+    if listed.status == "unresolved" or "openevolve" in [_requirement_name(r) for r in listed.value]:
+        return listed
+    for p in code:
+        full = folder / p
+        tree = parse_python(full)[0] if full.suffix == ".py" else None
+        if tree is None:
+            continue
+        line = next((n.lineno for n in ast.walk(tree) if _imports_openevolve(n)), None)
+        if line is not None:
+            return field([*listed.value, "openevolve"], "inferred", listed.source,
+                         f"{listed.source.rsplit(':', 1)[0]} as written, and openevolve because "
+                         f"{rel(full, root)}:{line} imports it")
+    return listed
+
+
+def _imports_openevolve(node: ast.AST) -> bool:
+    if isinstance(node, ast.Import):
+        return any(a.name.split(".")[0] == "openevolve" for a in node.names)
+    return isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module or "").split(".")[0] == "openevolve"
+
+
 def python_dependencies(folder: Path, code: list[Path], *, root: Path | None = None) -> Field:
     """The requirement strings of the task in `folder`. `code` paths are relative to `folder`; sources are relative
     to `root` (default `folder`)."""
     folder = Path(folder)
     root = Path(root) if root is not None else folder
+    listed: Field | None = None
     if (folder / "requirements.txt").is_file():
-        return _requirements(folder / "requirements.txt", rel(folder / "requirements.txt", root))
-    if (folder / "pyproject.toml").is_file():
-        from_pyproject = _pyproject(folder / "pyproject.toml", rel(folder / "pyproject.toml", root))
-        if from_pyproject is not None:
-            return from_pyproject
+        listed = _requirements(folder / "requirements.txt", rel(folder / "requirements.txt", root))
+    elif (folder / "pyproject.toml").is_file():
+        listed = _pyproject(folder / "pyproject.toml", rel(folder / "pyproject.toml", root))
+    if listed is not None:
+        return _with_openevolve(listed, folder, code, root)
     names: dict[str, str] = {}          # package name -> first place it is imported
     for p in code:
         full = folder / p

@@ -56,23 +56,34 @@ def parse_python(path: Path) -> tuple[ast.Module | None, str]:
 
 
 def yaml_lines(text: str) -> dict[str, int]:
-    """The 1-based line of every key, by dotted name ("llm.primary_model", "llm.models.1.name")."""
-    lines: dict[str, int] = {}
+    """The 1-based line of every key, by dotted name ("llm.primary_model", "llm.models.1.name").
 
-    def walk(node: yaml.Node, prefix: str) -> None:
+    Raises ValueError for an alias that refers to a node containing it, because such a document has no finite form."""
+    lines: dict[str, int] = {}
+    seen: set[int] = set()
+
+    def walk(node: yaml.Node, prefix: str, path: frozenset[int]) -> None:
+        if not isinstance(node, (yaml.MappingNode, yaml.SequenceNode)):
+            return
+        if id(node) in path:
+            raise ValueError(f"a recursive alias at line {node.start_mark.line + 1}")
+        if id(node) in seen:            # an alias to a node already walked: its keys have their lines already
+            return
+        seen.add(id(node))
+        path = path | {id(node)}
         if isinstance(node, yaml.MappingNode):
             for key, value in node.value:
                 name = f"{prefix}{key.value}" if isinstance(key, yaml.ScalarNode) else f"{prefix}?"
                 lines[name] = key.start_mark.line + 1
-                walk(value, name + ".")
-        elif isinstance(node, yaml.SequenceNode):
+                walk(value, name + ".", path)
+        else:
             for i, item in enumerate(node.value):
                 lines[f"{prefix}{i}"] = item.start_mark.line + 1
-                walk(item, f"{prefix}{i}.")
+                walk(item, f"{prefix}{i}.", path)
 
     root = yaml.compose(text, Loader=yaml.SafeLoader)
     if root is not None:
-        walk(root, "")
+        walk(root, "", frozenset())
     return lines
 
 
@@ -82,8 +93,9 @@ def load_yaml(path: Path) -> tuple[Any, dict[str, int], str]:
     if text is None:
         return MISSING, {}, why
     try:
-        return yaml.safe_load(text), yaml_lines(text), ""
-    except yaml.YAMLError as err:
+        lines = yaml_lines(text)        # first, so that a recursive alias is refused before it is constructed
+        return yaml.safe_load(text), lines, ""
+    except Exception as err:            # PyYAML also raises ValueError (a date such as 2001-13-45) and others
         return MISSING, {}, f"{Path(path).name} is not valid YAML: {' '.join(str(err).split())}"
 
 

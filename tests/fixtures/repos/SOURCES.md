@@ -19,3 +19,4 @@ The files are copied unchanged, so line numbers in tests match the originals.
   - `examples/rust_adaptive_sort/config.yaml`
   - `examples/rust_adaptive_sort/evaluator.py`
   - `examples/rust_adaptive_sort/initial_program.rs`
+  - `examples/rust_adaptive_sort/requirements.txt`

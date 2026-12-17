@@ -168,7 +168,7 @@ def _model(cfg: _Config, dropped: list[dict]) -> Field:
     default = default_settings(row("openevolve"))["model"]
     if cfg.error:
         return field(default, "default", why=f"our default, because {cfg.error}")
-    models: list[tuple[str, float, str, Any]] = []      # name, weight, dotted key of the name, own api_base
+    models: list[tuple[str, float, str, Any, str]] = []   # name, weight, key of the name, own api_base, key of the weight
     listed = cfg.get("llm.models")
     cfg.used.discard("llm.models")          # only the keys we use; the rest of each model is listed as dropped
     if isinstance(listed, list):
@@ -176,13 +176,18 @@ def _model(cfg: _Config, dropped: list[dict]) -> Field:
             if isinstance(m, dict) and isinstance(m.get("name"), str):
                 cfg.used.update(f"llm.models.{i}.{k}" for k in ("name", "weight", "api_base"))
                 w = m.get("weight", 1.0)
-                models.append((m["name"], w if _is_number(w) else 1.0, f"llm.models.{i}.name", m.get("api_base")))
-    for which in ("primary", "secondary"):
+                models.append((m["name"], w if _is_number(w) else 1.0, f"llm.models.{i}.name", m.get("api_base"),
+                               f"llm.models.{i}.weight"))
+    for which, default_weight in (("primary", 1.0), ("secondary", 0.2)):     # LLMConfig.__post_init__
         name, weight = cfg.get(f"llm.{which}_model"), cfg.get(f"llm.{which}_model_weight")
-        if isinstance(name, str) and name:
-            w = weight if _is_number(weight) else 1.0
-            if which == "primary" or w > 0:
-                models.append((name, w, f"llm.{which}_model", None))
+        if not (isinstance(name, str) and name):
+            continue
+        if which == "secondary" and _is_number(weight) and weight <= 0:
+            dropped.append({"name": f"llm.{which}_model", "value": name,
+                            "why": f"secondary_model_weight is {weight}, so OpenEvolve does not use this model"})
+            continue
+        models.append((name, weight if _is_number(weight) else default_weight, f"llm.{which}_model", None,
+                       f"llm.{which}_model_weight"))
     base = cfg.get("llm.api_base")
     base = base if isinstance(base, str) else OE_API_BASE
     if not models:
@@ -195,7 +200,8 @@ def _model(cfg: _Config, dropped: list[dict]) -> Field:
             if m is not chosen:
                 dropped.append({"name": m[2], "value": m[0],
                                 "why": f"c3 runs one model per agent set; we use the heaviest, {chosen[0]}"})
-        return field(chosen[0], "read", cfg.source(chosen[2]), f"the heaviest model, weight {chosen[1]}")
+        return field(chosen[0], "read", cfg.source(chosen[2]), f"the heaviest model, weight {chosen[1]}"
+                     + ("" if chosen[4] in cfg.lines else " (OpenEvolve's default weight)"))
     reason = f"api_base is {api}, not OpenRouter, and c3 calls models through OpenRouter"
     for m in models:
         dropped.append({"name": m[2], "value": m[0], "why": reason})
