@@ -1,10 +1,13 @@
 """Helpers shared by the compiler tests: read c3's example files and bring documents to a form that can be compared."""
+import itertools
 import json
 import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from c3_scaffold.blocks import BLOCKS, LIST_BLOCKS, ROWS, conflicts
+from c3_scaffold.compiler import compile_loop, default_settings
 from c3_scaffold.yamlio import load_all
 
 EXAMPLE = Path(__file__).parent / "fixtures" / "c3-example"
@@ -108,3 +111,138 @@ def settings_from_example(example: str) -> tuple[dict[str, Any], str, dict | Non
         settings["tidy_every"] = rules["tidy-notes"]["on"]["count"]
     call_with = states["scoring"]["do"][0]["call"].get("with")
     return settings, agent_set["spec"]["template"]["starter"], call_with
+
+
+# --- The pair combinations, shared by the c3 dry-run test and the local name check ---------------------------------
+
+NUMBER_VALUES = {"agents": [1, 4], "groups": [1, 2], "stop_after": [None, 9]}
+
+
+def block_values(block: str) -> list:
+    """Every allowed value of a block; every subset for a list block, and two values for a number block."""
+    if block in NUMBER_VALUES:
+        return NUMBER_VALUES[block]
+    allowed = list(BLOCKS[block])
+    if block in LIST_BLOCKS:
+        return [list(c) for n in range(len(allowed) + 1) for c in itertools.combinations(allowed, n)]
+    return allowed
+
+
+def docs_for(loop: dict) -> list[dict]:
+    return compile_loop("pairs", loop, default_settings(loop), "starter", parts=["evaluator.yaml"])
+
+
+def pair_loops() -> list[dict]:
+    """Each row with every pair of its blocks set to every allowed value, without conflicts or repeated output."""
+    seen, found = set(), []
+    for base in ROWS.values():
+        for a, b in itertools.combinations(BLOCKS, 2):
+            for va, vb in itertools.product(block_values(a), block_values(b)):
+                loop = {**base, a: va, b: vb}
+                if conflicts(loop):
+                    continue
+                key = json.dumps(docs_for(loop), sort_keys=True)
+                if key not in seen:
+                    seen.add(key)
+                    found.append(loop)
+    return found
+
+
+# --- Names that documents use but do not define -------------------------------------------------------------------
+
+_STORE_USE = re.compile(r"\b(?:store|store_all|best|since_best)\('([^']*)'")
+_REF_USE = re.compile(r"\bref\('([^']*)'\)")
+_LABEL_USE = re.compile(r"\b(?:self|a)\.labels\.(\w+)|\b(?:labels|weakest)\('([^']*)'\)")
+_CONTEXT_USE = re.compile(r"\bcontext\.(\w+)")
+
+
+def _nodes(value: Any):
+    """Every dict, list and string inside `value`, `value` included."""
+    yield value
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    for child in children:
+        yield from _nodes(child)
+
+
+def _state_targets(state: dict) -> list[str]:
+    """The states that a state's `after` and `on` branches name, and every `then` inside it."""
+    targets = []
+    for branches in (state.get("run", {}).get("after", {}), state.get("on", {})):
+        for branch in branches.values():
+            if isinstance(branch, str):
+                targets.append(branch)
+    targets += [n["then"] for n in _nodes(state) if isinstance(n, dict) and isinstance(n.get("then"), str)]
+    return targets
+
+
+def dangling(docs: list[dict]) -> list[str]:
+    """One sentence per name that the documents use but do not define. Params are resolved first, so the prompts are
+    checked too. The function `evaluator` is defined by the problem's part and is always allowed."""
+    docs = list(normalise(docs).values())
+    named: dict[str, dict[str, dict]] = {}
+    for doc in docs:
+        named.setdefault(doc["kind"], {})[doc["metadata"]["name"]] = doc
+    stores, refs = set(named.get("Store", {})), set(named.get("Ref", {}))
+    ops = {name: set(d["spec"].get("ops", {})) for name, d in named.get("Function", {}).items()}
+    labels = {d["spec"]["spread"]["label"] for d in named.get("AgentSet", {}).values() if "spread" in d["spec"]}
+    found: list[str] = []
+
+    def need(where: str, what: str, name: str, ok: bool) -> None:
+        if not ok:
+            found.append(f"{where}: {what} {name!r} is not defined")
+
+    for doc in docs:
+        where = f"{doc['kind']}/{doc['metadata']['name']}"
+        spec = doc["spec"]
+        for node in _nodes(doc):
+            if isinstance(node, str):
+                for name in _STORE_USE.findall(node):
+                    need(where, "Store", name, name in stores)
+                for name in _REF_USE.findall(node):
+                    need(where, "Ref", name, name in refs)
+                for attr, call in _LABEL_USE.findall(node):
+                    need(where, "spread label", attr or call, (attr or call) in labels)
+            if not isinstance(node, dict):
+                continue
+            for tool in node.get("tools", []) if isinstance(node.get("tools"), list) else []:
+                need(where, "Store", tool.split(":", 1)[1], tool.split(":", 1)[1] in stores)
+            for key in ("record", "put"):
+                if isinstance(node.get(key), dict):
+                    need(where, "Store", node[key]["store"], node[key]["store"] in stores)
+            if isinstance(node.get("copy"), dict):
+                for end in (node["copy"]["from"], node["copy"]["to"]):
+                    if isinstance(end, str) and end.startswith("ref/"):
+                        need(where, "Ref", end[4:], end[4:] in refs)
+            if isinstance(node.get("call"), dict):
+                fn, _, op = node["call"]["fn"].partition(".")
+                if fn != "evaluator":
+                    need(where, "Function", fn, fn in ops)
+                    if op and fn in ops:
+                        need(where, f"op of {fn}", op, op in ops[fn])
+            if isinstance(node.get("move"), dict):
+                for label in node["move"].get("to", {}):
+                    need(where, "spread label", label, label in labels)
+        if doc["kind"] in ("Store", "Ref") and spec.get("per", "agent") != "agent":
+            need(where, "spread label", spec["per"], spec["per"] in labels)
+        if doc["kind"] == "Function" and "state" in spec:
+            need(where, "Store", spec["state"]["store"], spec["state"]["store"] in stores)
+        if doc["kind"] == "Swarm" and "scores" in spec:
+            name = spec["scores"].removeprefix("store/")
+            need(where, "Store", name, name in stores)
+        if doc["kind"] == "Role":
+            states = set(spec["states"])
+            need(where, "state", spec["initial"], spec["initial"] in states)
+            for state in spec["states"].values():
+                for target in _state_targets(state):
+                    need(where, "state", target, target in states)
+            context = set(spec.get("context", {}))
+            for node in _nodes(spec):
+                if isinstance(node, dict) and isinstance(node.get("set"), dict):
+                    context |= set(node["set"])
+                if isinstance(node, dict) and isinstance(node.get("into"), str) and "." not in node["into"]:
+                    context.add(node["into"])
+            for node in _nodes(spec):
+                if isinstance(node, str):
+                    for key in _CONTEXT_USE.findall(node):
+                        need(where, "context key", key, key in context)
+    return sorted(set(found))

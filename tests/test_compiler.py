@@ -3,7 +3,7 @@ import pytest
 from c3_scaffold.blocks import ROWS
 from c3_scaffold.compiler import compile_loop, default_settings, default_working_prompt
 from c3_scaffold.model import ExperimentError
-from helpers import example_docs, normalise, settings_from_example
+from helpers import dangling, docs_for, example_docs, normalise, pair_loops, settings_from_example
 
 CASES = {"autoresearch": "karpathy", "openevolve": "openevolve", "coral": "coral"}
 
@@ -113,3 +113,59 @@ def test_last_kept_is_per_group_only_when_agents_are_spread_by_group():
 def test_a_block_without_an_allowed_value_is_refused():
     with pytest.raises(ExperimentError, match="loop.groups"):
         compiled("karpathy", {"groups": None})
+
+
+@pytest.mark.parametrize("example", CASES)
+def test_dangling_accepts_the_c3_examples(example):
+    assert dangling(example_docs(example)) == []
+
+
+def test_every_allowed_pair_defines_what_it_uses():
+    loops = pair_loops()
+    assert len(loops) > 100
+    failures = [(loop, found) for loop in loops if (found := dangling(docs_for(loop)))]
+    assert failures == []
+
+
+def _break(row: str, change) -> list[str]:
+    docs = docs_for(ROWS[row])
+    assert dangling(docs) == []
+    docs = change(docs) or docs
+    return dangling(docs)
+
+
+def _doc(docs: list[dict], kind: str, name: str) -> dict:
+    return next(d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name)
+
+
+def _drop_spread(docs):
+    del _doc(docs, "AgentSet", "researcher")["spec"]["spread"]
+
+
+def _drop_note(docs):
+    _doc(docs, "Role", "researcher")["spec"]["states"]["working"]["run"]["after"]["submit"] = "scoring"
+
+
+def _missing_state(docs):
+    _doc(docs, "Role", "researcher")["spec"]["states"]["scoring"]["on"]["returned"][0]["then"] = "nowhere"
+
+
+def _missing_op(docs):
+    _doc(docs, "Role", "mutator")["spec"]["states"]["picking"]["do"][0]["call"]["fn"] = "map-elites.nothing"
+
+
+def _rename_ref(docs):
+    _doc(docs, "Ref", "last-kept")["metadata"]["name"] = "kept"
+
+
+@pytest.mark.parametrize("row,change,words", [
+    ("coral", lambda docs: [d for d in docs if d["metadata"]["name"] != "notes"], ("Store", "'notes'")),
+    ("karpathy", _rename_ref, ("Ref", "'last-kept'")),
+    ("coral", _drop_spread, ("spread label", "'group'")),
+    ("coral", _drop_note, ("context key", "'note'")),
+    ("karpathy", _missing_state, ("state", "'nowhere'")),
+    ("openevolve", _missing_op, ("op of map-elites", "'nothing'")),
+])
+def test_dangling_finds_each_kind(row, change, words):
+    found = _break(row, change)
+    assert any(all(w in sentence for w in words) for sentence in found), found
