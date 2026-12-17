@@ -1,4 +1,5 @@
 """The command line. Exit codes: 0 every field is settled, 3 written but not ready, 2 nothing written.
+`check` exits 0 for every "ready..." verdict, 1 for "not ready" and 2 when the folder is not a swarm folder.
 
 `c3-scaffold <repo> [options]` scaffolds a repo; `c3-scaffold <command> ...` runs one of COMMANDS. To add a command,
 write its function and add one entry to COMMANDS.
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from c3_scaffold import report
+from c3_scaffold.check import check, format_steps
 from c3_scaffold.blocks import is_count
 from c3_scaffold.model import Experiment, ExperimentError, Field
 from c3_scaffold.readers import Candidate, detect, git_commit, read
@@ -157,10 +159,25 @@ def compile_command(args: argparse.Namespace) -> int:
     return _finish(compile_folder(out), out)
 
 
+def check_command(args: argparse.Namespace) -> int:
+    verdict, steps = check(Path(args.folder), local=args.local)
+    print(format_steps(steps, verdict))
+    return 0 if verdict.startswith("ready") else 1
+
+
+def _check_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("folder", help="a folder written by c3-scaffold")
+    p.add_argument("--local", action="store_true",
+                   help="use the image built on this machine instead of looking for it in its registry")
+
+
 # name -> (help, function, adds the command's arguments to its parser)
 COMMANDS: dict[str, tuple[str, Callable[[argparse.Namespace], int], Callable[[argparse.ArgumentParser], None]]] = {
     "compile": ("regenerate a swarm folder from its edited experiment.yaml", compile_command,
                 lambda p: p.add_argument("folder", help="a folder written by c3-scaffold")),
+    "check": ("decide whether a swarm folder is ready: c3's dry run, the hardware, the image, and the starter's score "
+              "under the generated evaluator against the repo's own (runs repo code, in Docker only)",
+              check_command, _check_arguments),
 }
 
 
