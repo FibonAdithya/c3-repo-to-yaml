@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 
 STATUSES = ("valid", "invalid", "timeout", "crashed", "rejected")
 OUTPUT_KEPT = 65536          # bytes of the end of the child's stdout and stderr that are read back
@@ -75,35 +76,46 @@ def _tail(handle) -> str:
     return handle.read().decode("utf-8", errors="replace")
 
 
-def _kill_group(child: subprocess.Popen) -> None:
-    """Kill the process group of a child started with start_new_session=True, then wait for the child."""
-    try:
-        group = os.getpgid(child.pid)
-    except ProcessLookupError:
-        group = None
+def kill_group(child: subprocess.Popen, group: int | None) -> None:
+    """SIGKILL the process group `group` of `child`, a child started with start_new_session=True that is not reaped
+    yet, so that no other process can hold that group id. A group id that is not greater than 1, or that is our own
+    group, is refused, and then only the child itself is signalled, by its pid."""
     if group is not None and group > 1 and group != os.getpgrp():
         try:
             os.killpg(group, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    else:
-        # The group id is not one we started, so signal only the child itself.
+    elif child.poll() is None:
         child.kill()
-    child.wait()
+
+
+def _exited(pid: int) -> bool:
+    """True when the child has exited. WNOWAIT leaves it unreaped, so its pid and group id stay reserved."""
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
 def run_child(command: list[str], cwd: str, seconds: int, env: dict) -> tuple[int | None, str, str]:
-    """Run `command` in a new session. Return its exit code (None when it ran longer than `seconds` and its process
-    group was killed) and the end of its stdout and stderr."""
+    """Run `command` in a new session. Return its exit code (None when it ran longer than `seconds`) and the end of its
+    stdout and stderr. When the child exits or times out, its process group is killed before the child is reaped, so
+    no process it left behind keeps running."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                  start_new_session=True)
         try:
-            code: int | None = child.wait(timeout=seconds)
-        except subprocess.TimeoutExpired:
-            _kill_group(child)
-            code = None
-        return code, _tail(out), _tail(err)
+            group: int | None = os.getpgid(child.pid)      # the child is not reaped yet, so the id is its own
+        except ProcessLookupError:
+            group = None
+        deadline = time.monotonic() + seconds
+        timed_out = False
+        while not _exited(child.pid):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                timed_out = True
+                break
+            time.sleep(min(0.05, left))
+        kill_group(child, group)
+        code = child.wait()
+        return (None if timed_out else code), _tail(out), _tail(err)
 
 
 def objective_name(config: dict) -> str:

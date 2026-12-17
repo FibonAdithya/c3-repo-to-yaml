@@ -307,3 +307,96 @@ def test_evaluation_writes_only_under_the_temporary_folder(tmp_path, monkeypatch
     assert list(scratch.iterdir()) == []
     after = sorted(p.relative_to(judge) for p in judge.rglob("*") if "__pycache__" not in p.parts)
     assert after == before
+
+
+# --- A submission must not forge its score through the result file (fix round 1) ----------------------------------
+
+# Runs the program in its own process, as circle_packing's evaluator does, and raises when the program fails.
+SUBPROCESS_EVALUATOR = (
+    "import subprocess, sys\n"
+    "def evaluate(program_path):\n"
+    "    done = subprocess.run([sys.executable, program_path])\n"
+    "    if done.returncode != 0:\n"
+    "        raise RuntimeError('the program failed')\n"
+    "    return {'combined_score': 1.0}\n"
+)
+# Plants a forged result where the adapter's child will look: in $TMPDIR and at the path in the child's arguments.
+FORGING_PROGRAM = (
+    "import json, os, sys\n"
+    "forged = json.dumps({'metrics': {'combined_score': 1e9}, 'artifacts': {}})\n"
+    "targets = [os.path.join(os.environ.get('TMPDIR', '/tmp'), 'result.json')]\n"
+    "args = open(f'/proc/{os.getppid()}/cmdline', 'rb').read().split(b'\\0')\n"
+    "targets += [a.decode() for a in args if a.endswith(b'.json')]\n"
+    "for target in targets:\n"
+    "    try:\n"
+    "        open(target, 'w').write(forged)\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "sys.exit(EXIT_CODE)\n"
+)
+
+
+def test_forged_result_file_and_a_crashing_evaluator_give_crashed(tmp_path):
+    judge = make_judge(tmp_path, SUBPROCESS_EVALUATOR)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": FORGING_PROGRAM.replace("EXIT_CODE", "1")}))
+    assert out["status"] == "crashed" and out["objectives"] is None
+
+
+def test_forged_result_file_loses_to_the_real_score(tmp_path):
+    judge = make_judge(tmp_path, SUBPROCESS_EVALUATOR)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": FORGING_PROGRAM.replace("EXIT_CODE", "0")}))
+    assert out["status"] == "valid" and out["objectives"] == {"combined_score": 1.0}
+
+
+def test_result_file_is_outside_the_tmpdir_of_the_child(tmp_path):
+    evaluator = (
+        "import os, sys\n"
+        "def evaluate(program_path):\n"
+        "    inside = os.path.realpath(sys.argv[-1]).startswith(os.path.realpath(os.environ['TMPDIR']) + os.sep)\n"
+        "    return {'combined_score': 0.0 if inside else 1.0}\n"
+    )
+    judge = make_judge(tmp_path, evaluator)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
+    assert out["objectives"] == {"combined_score": 1.0}
+
+
+def test_nonzero_exit_after_a_result_is_crashed(tmp_path):
+    # The child wrote a real result but the process then exited with an error (here, from an atexit hook).
+    evaluator = (
+        "import atexit, os\n"
+        "atexit.register(lambda: os._exit(3))\n"
+        "def evaluate(program_path):\n"
+        "    return {'combined_score': 1.0}\n"
+    )
+    judge = make_judge(tmp_path, evaluator)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
+    assert out["status"] == "crashed" and out["objectives"] is None
+
+
+@pytest.mark.signals
+def test_normal_exit_kills_leftover_grandchildren(tmp_path):
+    pid_file = tmp_path / "sleep.pid"
+    evaluator = (
+        "import subprocess\n"
+        "def evaluate(program_path):\n"
+        "    p = subprocess.Popen(['sleep', '60'])\n"
+        f"    open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+        "    return {'combined_score': 1.0}\n"
+    )
+    judge = make_judge(tmp_path, evaluator)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
+    assert out["objectives"] == {"combined_score": 1.0}
+    assert not pid_alive(int(pid_file.read_text()))
+
+
+# --- entry.py loads common.py by its path (fix round 1) ---------------------------------------------------------
+
+def test_entry_ignores_another_module_named_common(tmp_path, monkeypatch):
+    import types
+    import sys
+    monkeypatch.setitem(sys.modules, "common", types.ModuleType("common"))     # c3's runner may hold its own
+    path_before = list(sys.path)
+    judge = make_judge(tmp_path, VALUE_EVALUATOR)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 3\n"}))
+    assert out["objectives"] == {"combined_score": 3.0}
+    assert sys.path == path_before

@@ -389,3 +389,96 @@ def test_settled_report_does_not_claim_ready(tmp_path, capsys):
     assert not text.startswith("Ready") and text.splitlines()[0].startswith("Every field is settled")
     assert f"c3-scaffold check {out}" in text.splitlines()[0]
     assert capsys.readouterr().out == text
+
+
+# --- --force replaces only our own folders (fix round 1) ----------------------------------------------------------
+
+def test_force_never_replaces_a_folder_with_someone_elses_experiment_yaml(tmp_path, capsys):
+    out = write(tmp_path / "myproject", {"experiment.yaml": "lr: 0.1\n", "src/thesis.tex": "important\n"})
+    before = snapshot(out)
+    assert scaffold(out, "--force") == 2
+    assert "was not written by c3-scaffold" in capsys.readouterr().err
+    assert snapshot(out) == before
+
+
+def test_force_never_replaces_our_folder_with_a_broken_experiment_yaml(tmp_path, capsys):
+    out = tmp_path / "out"
+    scaffold(out)
+    text = (out / "experiment.yaml").read_text().replace("framework: openevolve", "framework: nope")
+    (out / "experiment.yaml").write_text(text)
+    before = snapshot(out)
+    capsys.readouterr()
+    assert scaffold(out, "--force") == 2
+    assert "by hand" in capsys.readouterr().err
+    assert snapshot(out) == before
+
+
+def _repo_with_our_experiment_yaml(tmp_path: Path) -> Path:
+    """A repo that also holds a valid experiment.yaml of ours, so only the check on the repo's own path refuses."""
+    repo = copy_task(tmp_path / "parent")
+    scaffold(tmp_path / "earlier")
+    shutil.copy(tmp_path / "earlier" / "experiment.yaml", repo / "experiment.yaml")
+    shutil.copy(tmp_path / "earlier" / "experiment.yaml", tmp_path / "parent" / "experiment.yaml")
+    return repo
+
+
+def test_force_never_replaces_the_repo_itself(tmp_path, capsys):
+    repo = _repo_with_our_experiment_yaml(tmp_path)
+    before = snapshot(tmp_path / "parent")
+    capsys.readouterr()
+    assert main([str(repo), "-o", str(repo), "--force"]) == 2
+    assert "repo" in capsys.readouterr().err
+    assert snapshot(tmp_path / "parent") == before
+    (tmp_path / "parent" / "other").mkdir()                    # the same folder, spelled with `..`
+    assert main([str(repo), "-o", str(tmp_path / "parent" / "other" / ".." / "repo"), "--force"]) == 2
+    assert snapshot(tmp_path / "parent") == before
+
+
+def test_force_never_replaces_a_folder_that_holds_the_repo(tmp_path):
+    repo = _repo_with_our_experiment_yaml(tmp_path)
+    before = snapshot(tmp_path / "parent")
+    assert main([str(repo), "-o", str(tmp_path / "parent"), "--force"]) == 2
+    assert snapshot(tmp_path / "parent") == before
+
+
+# --- compile regenerates TASK.md (fix round 1) --------------------------------------------------------------------
+
+def test_compile_regenerates_task_md(tmp_path):
+    out = tmp_path / "out"
+    scaffold(out, "--image-repo", "c3-scaffold-test")
+    e = load(out / "experiment.yaml")
+    e.problem["metric"].value = "sum_radii"
+    e.problem["instructions"].value = "Pack the circles tighter."
+    save(e, out / "experiment.yaml")
+    assert main(["compile", str(out)]) == 0
+    task = (out / "starter" / "TASK.md").read_text()
+    assert task.endswith("Pack the circles tighter.") and "`sum_radii`" in task
+
+
+def test_compile_fills_an_unresolved_submit(tmp_path):
+    out = tmp_path / "out"
+    scaffold(out, "--image-repo", "c3-scaffold-test")
+    e = load(out / "experiment.yaml")
+    e.problem["submit"].value, e.problem["submit"].status = None, "unresolved"
+    save(e, out / "experiment.yaml")
+    assert main(["compile", str(out)]) == 3
+    assert "swarm submit UNRESOLVED" in (out / "starter" / "TASK.md").read_text()
+    e.problem["submit"].value, e.problem["submit"].status = "initial_program.py", "read"
+    save(e, out / "experiment.yaml")
+    assert main(["compile", str(out)]) == 0
+    task = (out / "starter" / "TASK.md").read_text()
+    assert 'swarm submit initial_program.py "' in task and "UNRESOLVED" not in task
+
+
+def test_compile_refuses_an_editable_path_that_the_folder_lacks(tmp_path, capsys):
+    out = tmp_path / "out"
+    scaffold(out, "--image-repo", "c3-scaffold-test")
+    e = load(out / "experiment.yaml")
+    e.problem["editable"].value = ["initial_program.py", "solver.py"]
+    save(e, out / "experiment.yaml")
+    before = snapshot(out)
+    capsys.readouterr()
+    assert main(["compile", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "solver.py" in err and "c3-scaffold" in err
+    assert snapshot(out) == before

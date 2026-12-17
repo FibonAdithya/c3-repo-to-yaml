@@ -18,7 +18,7 @@ from c3_scaffold import report
 from c3_scaffold.blocks import BLOCKS, effective_exchange
 from c3_scaffold.compiler import compile_loop, default_settings
 from c3_scaffold.deps import dockerfile
-from c3_scaffold.model import Experiment, ExperimentError, Field, load, save
+from c3_scaffold.model import HEADER, Experiment, ExperimentError, Field, load, save
 from c3_scaffold.yamlio import dump_all
 
 UNRESOLVED = "UNRESOLVED"
@@ -251,6 +251,7 @@ def _generate(e: Experiment, folder: Path) -> tuple[dict[str, bytes | None], dic
         "evaluator.yaml": dump_all([_evaluator_doc(e)], header=EVALUATOR_HEADER).encode(),
         "judge/config.json": (json.dumps(_judge_config(e), indent=2) + "\n").encode(),
         "recent.py": recent,
+        "starter/TASK.md": (task_header(e) + str(_value(e.problem.get("instructions")))).encode(),
     }
     return files, image_files
 
@@ -262,34 +263,48 @@ def _write(folder: Path, files: dict[str, bytes]) -> None:
         target.write_bytes(data)
 
 
-def _check_target(out: Path, force: bool) -> None:
+def _check_target(out: Path, root: Path, force: bool) -> None:
     if not out.parent.is_dir():
         raise ExperimentError(f"the folder {out.parent} does not exist, so {out} cannot be written.")
+    target, repo = out.resolve(), Path(root).resolve()
+    if target == repo or target in repo.parents:
+        raise ExperimentError(f"{out} is the repo or a folder that holds it; choose another output folder with -o.")
     if not (out.exists() or out.is_symlink()):
         return
     if not force:
         raise ExperimentError(f"{out} already exists; nothing was changed. Pass --force to replace it.")
     if out.is_symlink() or not out.is_dir():
         raise ExperimentError(f"{out} is not a folder, so --force does not replace it.")
-    if any(out.iterdir()) and not (out / EXPERIMENT).is_file():
-        raise ExperimentError(f"{out} is not a swarm folder (it has no {EXPERIMENT}), so --force does not replace it.")
+    if not any(out.iterdir()):
+        return
+    ours = out / EXPERIMENT
+    try:
+        text = ours.read_text(encoding="utf-8") if ours.is_file() and not ours.is_symlink() else ""
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    if not text.startswith(HEADER):
+        raise ExperimentError(f"{out} was not written by c3-scaffold (it has no {EXPERIMENT} of ours), so --force "
+                              "does not replace it.")
+    try:
+        load(ours)
+    except ExperimentError as err:
+        raise ExperimentError(f"{out} holds an {EXPERIMENT} of ours that does not load ({err}), so --force does not "
+                              "replace it; remove the folder by hand if you want it replaced.") from None
 
 
 def write_folder(e: Experiment, root: Path, out: Path, *, force: bool = False) -> list[str]:
     """Write the swarm folder for `e`, read from the repo at `root`. Return the repo files left out, with reasons."""
     root, out = Path(root), Path(out).absolute()
-    _check_target(out, force)
+    _check_target(out, root, force)
     if e.framework not in ADAPTERS:
         raise ExperimentError(f"writing a swarm folder for {e.framework} is not built yet.")
     task_files, left_out = _collect(root / e.source.get("task", "."), root, out)
     e.left_out = left_out
     original, starter = _layout(e, task_files)
     generated, image_files = _generate(e, out)          # raises before anything is written
-    instructions = _value(e.problem.get("instructions"))
     files: dict[str, bytes] = {
         **{f"judge/original/{k}": v for k, v in original.items()},
         **{f"starter/{k}": v for k, v in starter.items()},
-        "starter/TASK.md": (task_header(e) + str(instructions)).encode(),
         "judge/entry.py": (PACKAGE / "adapters" / ADAPTERS[e.framework]).read_bytes(),
         "judge/common.py": (PACKAGE / "adapters" / "common.py").read_bytes(),
         **{k: v for k, v in generated.items() if v is not None},
@@ -311,12 +326,27 @@ def write_folder(e: Experiment, root: Path, out: Path, *, force: bool = False) -
     return left_out
 
 
+def _check_editable_present(e: Experiment, out: Path) -> None:
+    """compile copies no repo files, so every editable path must already be in starter/ and in judge/original/."""
+    editable = e.problem.get("editable")
+    if editable is None or editable.status == "unresolved" or not isinstance(editable.value, list):
+        return
+    for path in editable.value:
+        norm = posixpath.normpath(str(path))
+        missing = [where for where in ("starter", "judge/original") if not (out / where / norm).exists()]
+        if missing:
+            raise ExperimentError(f"the editable path {path} is not in {' or '.join(f'{m}/' for m in missing)} of "
+                                  f"{out}; compile copies no repo files, so run c3-scaffold on the repo again. "
+                                  "Nothing was changed.")
+
+
 def compile_folder(out: Path) -> Experiment:
-    """Regenerate swarm.yaml, evaluator.yaml, judge/config.json, recent.py, image/ and REPORT.md from the folder's
-    experiment.yaml. judge/original/, judge/entry.py and starter/ are left as they are. experiment.yaml is saved again
+    """Regenerate swarm.yaml, evaluator.yaml, judge/config.json, recent.py, image/, starter/TASK.md and REPORT.md from
+    the folder's experiment.yaml. judge/original/, judge/entry.py and the rest of starter/ are left as they are. experiment.yaml is saved again
     only when the image's name or status changed, with that one field updated."""
     out = Path(out).absolute()
     e = load(out / EXPERIMENT)
+    _check_editable_present(e, out)
     stored = e.problem.get("image")
     generated, image_files = _generate(e, out)          # raises before anything is written
     image = e.problem["image"]
