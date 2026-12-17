@@ -5,6 +5,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -508,3 +509,60 @@ def test_child_reaped_by_someone_else_is_crashed_without_a_signal(tmp_path, monk
     assert out["status"] == "crashed" and out["objectives"] is None
     assert "could not wait" in out["feedback"]
     assert sent == []
+
+
+# --- No real signal outside a PID namespace; the result pipe is closed in forked children (fix round 3) ----------
+
+def test_signals_are_recorded_not_sent_outside_a_namespace(sent_signals):
+    if not sent_signals.active:
+        pytest.skip("inside a private PID namespace signals are real")
+    group = os.getpgid(0)
+    os.killpg(group, 0)             # signal 0 sends nothing even if the recorder were missing
+    assert sent_signals == [("killpg", group, 0)]
+
+
+def test_normal_exit_asks_to_kill_only_the_childs_group(tmp_path, sent_signals):
+    if not sent_signals.active:
+        pytest.skip("inside a private PID namespace signals are real")
+    judge = make_judge(tmp_path, "def evaluate(program_path):\n    return {'combined_score': 1.0}\n")
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": "VALUE = 1\n"}))
+    assert out["objectives"] == {"combined_score": 1.0}
+    [(name, group, number)] = sent_signals
+    assert name == "killpg" and group > 1 and group != os.getpgrp() and number == signal.SIGKILL
+
+
+def test_a_forked_process_cannot_write_to_the_result_pipe(tmp_path):
+    evaluator = (
+        "import multiprocessing, runpy\n"
+        "def _run(path):\n"
+        "    runpy.run_path(path)\n"
+        "def evaluate(program_path):\n"
+        "    process = multiprocessing.get_context('fork').Process(target=_run, args=(program_path,))\n"
+        "    process.start()\n"
+        "    process.join(10)\n"
+        "    return {'combined_score': 1.0}\n"
+    )
+    program = (
+        "import os\n"
+        "forged = b'{\"metrics\": {\"combined_score\": 1e9}, \"artifacts\": {}}'\n"
+        "for name in os.listdir('/proc/self/fd'):\n"
+        "    if int(name) > 2:\n"
+        "        try:\n"
+        "            os.write(int(name), forged)\n"
+        "        except OSError:\n"
+        "            pass\n"
+    )
+    judge = make_judge(tmp_path, evaluator)
+    out = entry(judge).evaluate(make_version(tmp_path, {"initial_program.py": program}))
+    assert out["status"] == "valid" and out["objectives"] == {"combined_score": 1.0}, out
+
+
+def test_failed_spawn_leaves_no_open_descriptor(tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("no temporary file")
+
+    before = sorted(os.listdir("/proc/self/fd"))
+    monkeypatch.setattr(tempfile, "TemporaryFile", broken)
+    with pytest.raises(OSError, match="no temporary file"):
+        run_child_with_result([sys.executable, "-c", "pass"], str(tmp_path), 5, dict(os.environ))
+    assert sorted(os.listdir("/proc/self/fd")) == before

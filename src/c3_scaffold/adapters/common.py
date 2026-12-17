@@ -150,6 +150,7 @@ def _run(command: list[str], cwd: str, seconds: int, env: dict, channel: bool) -
             finally:
                 if write_fd is not None:
                     os.close(write_fd)          # the child holds the only write end
+                    write_fd = None
             try:
                 group: int | None = os.getpgid(child.pid)  # the child is not reaped yet, so the id is its own
             except ProcessLookupError:
@@ -187,15 +188,16 @@ def _run(command: list[str], cwd: str, seconds: int, env: dict, channel: bool) -
             if not lost:
                 end = time.monotonic() + DRAIN_AFTER_KILL
                 while not at_end and time.monotonic() < end:
-                    ready, _, _ = select.select([read_fd], [], [], end - time.monotonic())
+                    ready, _, _ = select.select([read_fd], [], [], max(0.0, end - time.monotonic()))
                     if ready:
                         at_end = _read(read_fd, kept)
             stderr = _tail(err) + (f"\n{LOST}\n" if lost else "")
             return ChildRun(None if timed_out or lost else code, _tail(out), stderr, timed_out, lost,
                             bytes(kept) if channel and not lost else (b"" if channel else None))
     finally:
-        if read_fd is not None:
-            os.close(read_fd)
+        for fd in (read_fd, write_fd):        # write_fd is still open only when the spawn did not happen
+            if fd is not None:
+                os.close(fd)
 
 
 def run_child(command: list[str], cwd: str, seconds: int, env: dict) -> tuple[int | None, str, str]:
@@ -212,11 +214,26 @@ def run_child_with_result(command: list[str], cwd: str, seconds: int, env: dict)
     return _run(command, cwd, seconds, env, channel=True)
 
 
+_UNSENT: list[int] = []      # the result descriptor while no result has been sent on it
+
+
+def _close_in_forked_child() -> None:
+    while _UNSENT:
+        try:
+            os.close(_UNSENT.pop())
+        except OSError:
+            pass
+
+
 def claim_result_fd(text: str) -> int:
     """In the child, before any repo code runs: the result descriptor, made non-inheritable so that no process the
-    evaluator starts gets it."""
+    evaluator starts with exec gets it. A process forked without exec (multiprocessing's fork start method, os.fork)
+    keeps every descriptor whatever that flag says, so a fork hook closes the descriptor in the forked process while
+    the result is unsent. A process of the same user that opens /proc/<pid>/fd/<n> is still the known gap."""
     fd = int(text)
     os.set_inheritable(fd, False)
+    _UNSENT.append(fd)
+    os.register_at_fork(after_in_child=_close_in_forked_child)
     return fd
 
 
@@ -227,6 +244,8 @@ def send_result(fd: int, document) -> None:
         while data:
             data = data[os.write(fd, data):]
     finally:
+        if fd in _UNSENT:
+            _UNSENT.remove(fd)              # after this the number can be reused, so the fork hook leaves it alone
         os.close(fd)
 
 

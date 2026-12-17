@@ -2,8 +2,9 @@
 
 `config.json`, `common.py` and `original/` (the task folder as it was in the repo) are beside this file. For each
 evaluation we copy `original/` to a fresh folder under the temporary folder, put the submitted program over it, and run
-the task's own `evaluate(program_path)` in a child process with the task's timeout. The child writes its result as JSON
-to a file, because evaluators print freely. Standard library only, Python 3.12.
+the task's own `evaluate(program_path)` in a child process with the task's timeout. The child sends its result as one
+JSON document over a pipe that the evaluator's own processes do not get (common.run_child_with_result), because
+evaluators print freely and a file could be overwritten. Standard library only, Python 3.12.
 """
 import asyncio
 import importlib.util
