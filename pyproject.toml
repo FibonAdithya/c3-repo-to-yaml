@@ -1,0 +1,28 @@
+[project]
+name = "c3-scaffold"
+version = "0.1.0"
+description = "Read an autoresearch repo and write a c3 swarm folder"
+readme = "README.md"
+authors = [
+    { name = "FibonAdithya", email = "kumaradithya047@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0.5",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.26,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not c3 and not docker'"
+markers = [
+    "c3: needs a c3 login",
+    "docker: needs a running Docker daemon",
+]
