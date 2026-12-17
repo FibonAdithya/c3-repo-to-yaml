@@ -39,6 +39,7 @@ class Experiment:
     loop: dict[str, Field]
     settings: dict[str, Field]
     dropped: list[dict[str, Any]]   # {name, value, why}
+    left_out: list[str] = field(default_factory=list)   # repo files the writer did not copy, each with its reason
 
     def unresolved(self) -> list[str]:
         """Names such as "problem.metric" of every unresolved field, in file order."""
@@ -63,6 +64,8 @@ def save(e: Experiment, path: Path) -> None:
         **{s: {k: _field_to_dict(f) for k, f in getattr(e, s).items()} for s in SECTIONS},
         "dropped": [dict(d) for d in e.dropped],
     }
+    if e.left_out:
+        doc["left_out"] = list(e.left_out)
     Path(path).write_text(dump_all([doc], header=HEADER), encoding="utf-8")
 
 
@@ -121,5 +124,8 @@ def load(path: Path) -> Experiment:
     dropped = doc.get("dropped") or []
     if not isinstance(dropped, list) or not all(isinstance(d, dict) for d in dropped):
         raise _fail("dropped must be a list of mappings.")
+    left_out = doc.get("left_out") or []
+    if not isinstance(left_out, list):
+        raise _fail("left_out must be a list.")
     return Experiment(str(doc["name"]), doc["framework"], {str(k): str(v) for k, v in doc["source"].items()},
-                      sections["problem"], sections["loop"], sections["settings"], dropped)
+                      sections["problem"], sections["loop"], sections["settings"], dropped, [str(x) for x in left_out])
