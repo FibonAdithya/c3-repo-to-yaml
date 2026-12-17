@@ -340,3 +340,52 @@ def test_circle_packing_passes_the_dry_run(tmp_path):
     code, errors = dry_run(bad)
     assert code != 0 and errors != []
     assert dry_run(out) == (0, [])
+
+
+def test_compile_keeps_the_image_name_in_experiment_yaml_current(tmp_path):
+    out = tmp_path / "out"
+    assert scaffold(out, "--image-repo", "c3-scaffold-test") == 0
+    before = load(out / "experiment.yaml").problem["image"].value
+    e = load(out / "experiment.yaml")
+    e.problem["dependencies"].value = ["scipy"]
+    save(e, out / "experiment.yaml")
+    edited = load(out / "experiment.yaml")
+    assert main(["compile", str(out)]) == 0
+    after = load(out / "experiment.yaml")
+    image = load_all((out / "evaluator.yaml").read_text())[0]["spec"]["image"]
+    assert after.problem["image"].value == image and image != before
+    assert after.problem["image"].status == "inferred"
+    del after.problem["image"], edited.problem["image"]
+    assert after == edited
+
+
+def test_compile_that_changes_nothing_keeps_experiment_yaml_bytes(tmp_path):
+    out = tmp_path / "out"
+    assert scaffold(out, "--image-repo", "c3-scaffold-test") == 0
+    with open(out / "experiment.yaml", "a", encoding="utf-8") as handle:
+        handle.write("# my note: a save would drop this comment\n")
+    before = (out / "experiment.yaml").read_bytes()
+    assert main(["compile", str(out)]) == 0
+    assert (out / "experiment.yaml").read_bytes() == before
+
+
+def test_failed_report_leaves_no_folder(tmp_path, monkeypatch):
+    from c3_scaffold import report
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("report failed")
+
+    monkeypatch.setattr(report, "render", broken)
+    out = tmp_path / "out"
+    with pytest.raises(RuntimeError, match="report failed"):
+        scaffold(out, "--image-repo", "c3-scaffold-test")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_settled_report_does_not_claim_ready(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert scaffold(out, "--image-repo", "c3-scaffold-test") == 0
+    text = (out / "REPORT.md").read_text()
+    assert not text.startswith("Ready") and text.splitlines()[0].startswith("Every field is settled")
+    assert f"c3-scaffold check {out}" in text.splitlines()[0]
+    assert capsys.readouterr().out == text

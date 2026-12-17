@@ -300,22 +300,28 @@ def write_folder(e: Experiment, root: Path, out: Path, *, force: bool = False) -
         build.chmod(0o755)                               # mkdtemp makes the folder private to the user
         _write(build, files)
         save(e, build / EXPERIMENT)
+        # Written here, so that the output folder appears complete or not at all. The report names the final folder.
+        (build / "REPORT.md").write_text(report.render(e, left_out, out, files_in=build), encoding="utf-8")
         if out.exists():
             shutil.rmtree(out)
         build.rename(out)
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
         raise
-    (out / "REPORT.md").write_text(report.render(e, left_out, out), encoding="utf-8")
     return left_out
 
 
 def compile_folder(out: Path) -> Experiment:
     """Regenerate swarm.yaml, evaluator.yaml, judge/config.json, recent.py, image/ and REPORT.md from the folder's
-    experiment.yaml. judge/original/, judge/entry.py, starter/ and experiment.yaml are left as they are."""
+    experiment.yaml. judge/original/, judge/entry.py and starter/ are left as they are. experiment.yaml is saved again
+    only when the image's name or status changed, with that one field updated."""
     out = Path(out).absolute()
     e = load(out / EXPERIMENT)
+    stored = e.problem.get("image")
     generated, image_files = _generate(e, out)          # raises before anything is written
+    image = e.problem["image"]
+    if stored is None or (stored.value, stored.status) != (image.value, image.status):
+        save(e, out / EXPERIMENT)                       # _generate changes no other field of e
     for name, data in generated.items():
         if data is None:
             (out / name).unlink(missing_ok=True)

@@ -10,7 +10,8 @@ MAX_FILES = 2000
 MAX_BYTES = 10_000_000
 VALUE_WIDTH = 70
 
-READY = "Ready: every field is settled. Check the folder with the dry run below before starting a run."
+SETTLED = ("Every field is settled, but the folder is not checked yet: run `c3-scaffold check {folder}` to decide "
+           "whether it is ready.")
 NOT_READY = "Not ready: settle the points under \"To settle\", then run `c3-scaffold compile {folder}`."
 PRIVATE_GAP = ("On c3, submitted code runs as the same user as the judge and its network is not cut off, so the files "
                "in judge/original/ are not fully hidden from a submission.")
@@ -35,7 +36,7 @@ def upload_problems(out: Path) -> list[str]:
 
 
 def not_ready(e: Experiment, out: Path) -> list[str]:
-    """Every reason the folder cannot run yet: unresolved fields and broken upload limits."""
+    """Every reason the folder cannot run yet: unresolved fields and broken upload limits (of the files in `out`)."""
     reasons = []
     for name in e.unresolved():
         section, key = name.split(".", 1)
@@ -78,11 +79,11 @@ def _table(rows: list[tuple[str, str, str]], header: tuple[str, str, str]) -> li
     return lines
 
 
-def _next_steps(e: Experiment, out: Path) -> list[str]:
+def _next_steps(e: Experiment, out: Path, files_in: Path) -> list[str]:
     steps = ["To change a value, edit experiment.yaml (set its status to read) and run "
              f"`c3-scaffold compile {out}`."]
     image = e.problem.get("image")
-    if (Path(out) / "image" / "Dockerfile").is_file() and image is not None and image.status != "unresolved":
+    if (Path(files_in) / "image" / "Dockerfile").is_file() and image is not None and image.status != "unresolved":
         steps.append(f"Build and push the image:\n\n    docker build -t {image.value} {out}/image\n"
                      f"    docker push {image.value}\n")
     steps.append(f"Check the folder with c3:\n\n    cd {out} && c3 swarm start swarm.yaml --dry-run\n")
@@ -91,9 +92,11 @@ def _next_steps(e: Experiment, out: Path) -> list[str]:
     return [f"{i}. {s}" for i, s in enumerate(steps, 1)]
 
 
-def render(e: Experiment, left_out: list[str], out: Path) -> str:
-    reasons = not_ready(e, out)
-    lines = [NOT_READY.format(folder=out) if reasons else READY, "", f"# {e.name}", "",
+def render(e: Experiment, left_out: list[str], out: Path, *, files_in: Path | None = None) -> str:
+    """The report for the folder `out`. `files_in` is where its files are now, when they are not in `out` yet."""
+    files_in = files_in if files_in is not None else out
+    reasons = not_ready(e, files_in)
+    lines = [(NOT_READY if reasons else SETTLED).format(folder=out), "", f"# {e.name}", "",
              f"Repo {e.source.get('repo', '')}, commit {e.source.get('commit') or 'unknown'}, "
              f"task `{e.source.get('task', '.')}`, framework {e.framework}. Folder {out}.", ""]
     if reasons:
@@ -115,5 +118,5 @@ def render(e: Experiment, left_out: list[str], out: Path) -> str:
     private = e.problem.get("private")
     if private is not None and private.status != "unresolved" and private.value:
         lines += ["## Known gaps", "", f"- {PRIVATE_GAP}", ""]
-    lines += ["## Next steps", "", *_next_steps(e, out)]
+    lines += ["## Next steps", "", *_next_steps(e, out, files_in)]
     return "\n".join(lines).rstrip() + "\n"
