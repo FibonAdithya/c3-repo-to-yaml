@@ -108,3 +108,8 @@ def test_last_kept_is_per_group_only_when_agents_are_spread_by_group():
     assert spread[("Ref", "last-kept")]["spec"] == {"per": "group", "initial": "starter"}
     one = normalise(compiled("karpathy", {"kept_per": "group"}))
     assert one[("Ref", "last-kept")]["spec"] == {"initial": "starter"}
+
+
+def test_a_block_without_an_allowed_value_is_refused():
+    with pytest.raises(ExperimentError, match="loop.groups"):
+        compiled("karpathy", {"groups": None})

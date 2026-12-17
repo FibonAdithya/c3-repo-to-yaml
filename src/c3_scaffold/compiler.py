@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from c3_scaffold.blocks import BLOCKS, conflicts, effective_exchange
+from c3_scaffold.blocks import BLOCKS, check_value, conflicts, effective_exchange
 from c3_scaffold.model import ExperimentError
 
 STORES = ("scores", "notes", "skills")   # the values of `sees` that are Stores, in tool order
@@ -344,6 +344,10 @@ def compile_loop(name: str, loop: dict[str, Any], settings: dict[str, Any], star
     missing = [b for b in BLOCKS if b not in loop]
     if missing:
         raise ExperimentError(f"loop has no value for: {', '.join(missing)}.")
+    for block in BLOCKS:
+        problem = check_value(block, loop[block])
+        if problem is not None:
+            raise ExperimentError(f"loop.{block} is {loop[block]!r}; allowed: {problem}.")
     found = conflicts(loop)
     if found:
         raise ExperimentError(" ".join(found))
