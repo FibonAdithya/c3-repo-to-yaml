@@ -43,7 +43,7 @@ def row(name: str) -> dict[str, Any]:
     return deepcopy(ROWS[name])
 
 
-def _is_count(value: Any) -> bool:
+def is_count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
@@ -53,7 +53,7 @@ def check_value(block: str, value: Any) -> str | None:
     if allowed is int:
         if block in OPTIONAL_INT_BLOCKS and value is None:
             return None
-        return None if _is_count(value) else f"an integer of at least 1{' or null' if block in OPTIONAL_INT_BLOCKS else ''}"
+        return None if is_count(value) else f"an integer of at least 1{' or null' if block in OPTIONAL_INT_BLOCKS else ''}"
     names = ", ".join("null" if a is None else a for a in allowed)
     if block in LIST_BLOCKS:
         ok = isinstance(value, list) and all(v in allowed for v in value)
@@ -64,7 +64,7 @@ def check_value(block: str, value: Any) -> str | None:
 def effective_exchange(loop: dict[str, Any]) -> str:
     """An exchange moves work between groups, so with fewer than two groups it is off."""
     groups = loop.get("groups")
-    if not _is_count(groups) or groups < 2:
+    if not is_count(groups) or groups < 2:
         return "none"
     return loop.get("exchange", "none")
 
@@ -101,6 +101,6 @@ def conflicts(loop: dict[str, Any]) -> list[str]:
     if "pivot" in after and "scores" not in sees:
         found.append(f"after_score pivot needs sees scores, but sees is {', '.join(sees) or 'empty'}.")
     agents, groups = loop.get("agents"), loop.get("groups")
-    if _is_count(agents) and _is_count(groups) and agents < groups:
+    if is_count(agents) and is_count(groups) and agents < groups:
         found.append(f"agents is {agents} but groups is {groups}: a group without an agent is never worked on.")
     return found

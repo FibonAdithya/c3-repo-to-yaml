@@ -5,7 +5,7 @@ from typing import Any
 
 import yaml
 
-from c3_scaffold.blocks import BLOCKS, check_value
+from c3_scaffold.blocks import BLOCKS, check_value, is_count
 from c3_scaffold.yamlio import dump_all, load_one
 
 STATUSES = ("read", "inferred", "default", "unresolved")
@@ -88,6 +88,11 @@ def _parse_field(section: str, name: str, raw: Any) -> Field:
             problem = check_value(name, f.value)
             if problem:
                 raise _fail(f"{where} is {f.value!r}; allowed: {problem}.")
+    if section == "problem" and f.status != "unresolved":
+        if name == "direction" and f.value not in ("higher", "lower"):
+            raise _fail(f"{where} is {f.value!r}; allowed: higher, lower.")
+        if name == "timeout_seconds" and not is_count(f.value):
+            raise _fail(f"{where} is {f.value!r}; allowed: an integer of at least 1.")
     return f
 
 

@@ -13,13 +13,13 @@ def make(loop=None):
         source={"repo": "https://example.com/r", "commit": "abc", "task": "train.py"},
         problem={
             "metric": Field(None, "unresolved", why="two candidates", candidates=["val_bpb", "loss"]),
-            "timeout_seconds": Field(0, "read", source="run.py:3"),
+            "timeout_seconds": Field(60, "read", source="run.py:3"),
             "instructions": Field("", "default"),
             "image": Field(None, "unresolved", why="no Dockerfile"),
             "editable": Field(["train.py"], "read", source="program.md:10"),
         },
         loop={k: Field(v, "default") for k, v in (loop or ROWS["karpathy"]).items()},
-        settings={"usd": Field(5, "default"), "minutes": Field(30, "default")},
+        settings={"exploit": Field(0, "read"), "usd": Field(5, "default"), "minutes": Field(30, "default")},
         dropped=[{"name": "temperature", "value": 0.7, "why": "no c3 equivalent"}],
     )
 
@@ -42,7 +42,7 @@ def test_round_trip_keeps_status_and_source(tmp_path):
     save(e, p)
     back = load(p)
     assert back == e
-    assert back.problem["timeout_seconds"].value == 0
+    assert back.settings["exploit"].value == 0
     assert back.problem["instructions"].value == ""
     assert back.problem["image"].value is None
     assert back.problem["editable"].source == "program.md:10"
@@ -117,3 +117,33 @@ def test_load_rejects_a_field_that_is_not_a_mapping(tmp_path):
     write(tmp_path, data)
     with pytest.raises(ExperimentError, match=r"problem\.metric"):
         load(p)
+
+
+def _set_problem(tmp_path, name, value, status="read"):
+    p, data = good_data(tmp_path)
+    data["problem"][name] = {"value": value, "status": status}
+    write(tmp_path, data)
+    return p
+
+
+@pytest.mark.parametrize("value", ["lowr", "Higher", None])
+def test_load_rejects_bad_direction(tmp_path, value):
+    p = _set_problem(tmp_path, "direction", value)
+    with pytest.raises(ExperimentError, match=rf"problem\.direction.*{value}.*higher.*lower"):
+        load(p)
+
+
+@pytest.mark.parametrize("value", [0, -5, True, "60", 1.5])
+def test_load_rejects_bad_timeout(tmp_path, value):
+    p = _set_problem(tmp_path, "timeout_seconds", value)
+    with pytest.raises(ExperimentError, match=rf"problem\.timeout_seconds.*{value}"):
+        load(p)
+
+
+@pytest.mark.parametrize("name,value,status", [
+    ("direction", "higher", "read"), ("direction", "lower", "inferred"), ("timeout_seconds", 60, "read"),
+    ("direction", None, "unresolved"), ("timeout_seconds", None, "unresolved"), ("direction", "lowr", "unresolved"),
+])
+def test_load_accepts_good_or_unresolved_direction_and_timeout(tmp_path, name, value, status):
+    p = _set_problem(tmp_path, name, value, status)
+    assert load(p).problem[name].value == value
