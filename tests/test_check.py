@@ -34,6 +34,8 @@ IMAGE_REPO = "c3-scaffold-test"
     # The tolerance is relative: these two tell it apart from an absolute 1e-6.
     ([1000.0, 1000.0], 1000.0005, "match"), ([1e-9, 1e-9], 2e-9, "differs"),
     ([math.nan, math.nan], math.nan, "differs"),
+    # A generated evaluator that gives no score is broken, however noisy the repo's own runs are.
+    ([1.0, None], None, "differs"), ([None, 1.0], None, "differs"), ([1.0, 1.1], None, "differs"),
 ])
 def test_compare(original, generated, verdict):
     assert compare(original, generated)[0] == verdict
@@ -44,6 +46,10 @@ def test_compare_text_shows_every_score_and_says_why_no_score_differs():
     assert verdict == "differs" and "shows nothing about the adapter" in text
     verdict, text = compare([1.0, 1.1], 1.05)
     assert verdict == "noisy" and "1.0" in text and "1.1" in text and "1.05" in text
+    verdict, text = compare([1.0, 1.1], None)
+    assert verdict == "differs" and "generated evaluator gave the starter no score" in text
+    verdict, text = compare([1.0, None], None)
+    assert verdict == "differs" and "generated evaluator gave the starter no score" in text
 
 
 # --- last_json ------------------------------------------------------------------------------------------------------
@@ -359,6 +365,58 @@ def test_a_folder_that_is_not_a_swarm_folder_exits_2(monkeypatch, tmp_path, caps
     assert len(err) == 1 and "experiment.yaml" in err[0]
 
 
+def test_repo_runs_that_time_out_and_no_generated_score_are_not_ready(monkeypatch, folder):
+    fake = Fake(**{"docker run": Ran(None, "", "", timed_out=True)})
+    install(monkeypatch, fake)
+    verdict, steps = check(folder, local=True)
+    assert verdict == "not ready" and step(steps, "score").ok is False
+    assert len(fake.ran("docker", "run")) == 3
+
+
+def test_one_repo_run_without_a_score_is_noisy_and_named(monkeypatch, folder):
+    fake = Fake(originals=(0.25,))
+    real = fake.__call__
+
+    def second_repo_run_times_out(command, seconds, cwd=None):
+        if command[:2] == ["docker", "run"] and check_module.GENERATED_SCORE not in command and not fake.originals:
+            fake.calls.append(list(command))
+            return Ran(None, "", "", timed_out=True)
+        return real(command, seconds, cwd)
+    install(monkeypatch, second_repo_run_times_out)
+    verdict, steps = check(folder, local=True)
+    assert verdict == "ready, image not pushed, score noisy, please compare"
+    assert "repo's run 2 gave no score (timed out" in step(steps, "score").detail
+
+
+@pytest.mark.parametrize("ran,ok", [
+    (Ran(0, "{}", ""), False),
+    (Ran(0, json.dumps({"errors": None}), ""), False),
+    (Ran(0, json.dumps({"errors": [], "warnings": []}), ""), True),
+    (Ran(1, json.dumps({"errors": []}), ""), False),
+    (Ran(0, "[]", ""), False),
+])
+def test_dry_run_needs_exit_0_and_an_empty_errors_list(monkeypatch, folder, ran, ok):
+    install(monkeypatch, Fake(**{"c3 swarm start": ran}))
+    dry = step(check(folder, local=True)[1], "c3 dry run")
+    assert dry.ok is ok, dry.detail
+    if ran.stdout == "{}":
+        assert "no errors list" in dry.detail
+
+
+def test_both_sides_score_the_starter(monkeypatch, folder):
+    fake = Fake()
+    install(monkeypatch, fake)
+    check(folder, local=True)
+    repo_runs = [c for c in fake.ran("docker", "run") if check_module.GENERATED_SCORE not in c]
+    assert len(repo_runs) == 2
+    for c in repo_runs:
+        script, evaluator, program, metric = c[c.index("-c") + 1:]
+        assert evaluator == "/home/job/original/evaluator.py"
+        assert program == "/home/job/starter/initial_program.py" and metric == "combined_score"
+        assert 'shutil.copytree("/swarm/judge/original", "/home/job/original")' in script
+        assert 'shutil.copytree("/swarm/starter", "/home/job/starter")' in script
+
+
 # --- Docker: the real check on circle_packing -----------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
@@ -402,3 +460,21 @@ def test_wrong_adapter_is_caught(built, tmp_path):
     assert verdict == "not ready" and step(steps, "score").ok is False
     found = re.findall(r"\d+\.\d+", detail)
     assert len(found) >= 3 and "neg_combined_score" in detail, detail   # both repo scores and the generated one
+
+
+@pytest.mark.docker
+@pytest.mark.c3
+def test_both_sides_read_the_edited_starter(built, tmp_path, capsys):
+    out = copy_of(built, tmp_path)
+    program = out / "starter" / "initial_program.py"
+    text = program.read_text()
+    assert text.count("radii = compute_max_radii(centers)\n") == 1
+    smaller = text.replace("radii = compute_max_radii(centers)\n", "radii = compute_max_radii(centers) * 0.5\n")
+    program.write_text(smaller)
+    verdict, steps = check(out, local=True)
+    detail = step(steps, "score").detail
+    print(detail)
+    assert verdict == "ready, image not pushed", detail
+    scores = [float(x) for x in re.findall(r"\d+\.\d+", detail)]
+    assert len(scores) == 3 and len(set(scores)) == 1, detail
+    assert not math.isclose(scores[0], 0.36423689449571406, rel_tol=1e-6), detail

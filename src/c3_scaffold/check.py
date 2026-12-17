@@ -11,6 +11,7 @@ container, so a stuck evaluation ends without a signal from this side.
 """
 import json
 import math
+import posixpath
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,6 +107,8 @@ def compare(original: list[float | None], generated: float | None) -> tuple[str,
     if all(x is None for x in runs):
         return "differs", (f"{text}. The repo's evaluator gave the starter no score, which shows nothing about the "
                            "adapter.")
+    if gen is None:
+        return "differs", f"{text}. The generated evaluator gave the starter no score, so the adapter is broken."
     if any(x is None for x in runs) or not all(math.isclose(x, runs[0], rel_tol=RELATIVE, abs_tol=0.0) for x in runs):
         return "noisy", f"{text}. The repo's own runs differ, so compare the scores by hand."
     if gen is not None and all(math.isclose(gen, x, rel_tol=RELATIVE, abs_tol=0.0) for x in runs):
@@ -156,11 +159,16 @@ def _dry_run(folder: Path) -> Step:
     ran = run_command(["c3", "swarm", "start", "swarm.yaml", "--dry-run", "--json"], C3_SECONDS, cwd=folder)
     try:
         doc = json.loads(ran.stdout)
-        errors, warnings = list(doc.get("errors") or []), list(doc.get("warnings") or [])
-    except (ValueError, AttributeError, TypeError):
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
         return Step(STEPS[1], False, _failure("c3 swarm start --dry-run", ran, C3_SECONDS))
+    errors, warnings = doc.get("errors"), doc.get("warnings")
+    if not isinstance(errors, list):
+        return Step(STEPS[1], False, f"c3's answer to the dry run has no errors list: {_tail(ran)}")
     if ran.code != 0 or errors:
         return Step(STEPS[1], False, "; ".join(str(x) for x in errors) or _failure("c3 swarm start", ran, C3_SECONDS))
+    warnings = warnings if isinstance(warnings, list) else []
     return Step(STEPS[1], True, "accepted" + (f"; warnings: {'; '.join(str(w) for w in warnings)}" if warnings else ""))
 
 
@@ -213,15 +221,17 @@ def _image(e: Experiment, spec: dict, folder: Path, local: bool) -> Step:
 
 # --- The score ------------------------------------------------------------------------------------------------------
 
-# The repo's own OpenEvolve evaluator, in a pristine copy of judge/original/, on that copy's starter program.
+# The repo's own OpenEvolve evaluator, from a pristine copy of judge/original/, on the program in a copy of starter/:
+# the program the agents start from, which the generated evaluator scores too.
 OPENEVOLVE_SCORE = """\
 import asyncio, importlib, inspect, json, math, os, shutil, sys
 evaluator, program, metric = sys.argv[1:4]
 shutil.copytree("/swarm/judge/original", "/home/job/original")
+shutil.copytree("/swarm/starter", "/home/job/starter")
 os.chdir("/home/job/original")
-sys.path.insert(0, os.path.dirname(os.path.abspath(evaluator)))
+sys.path.insert(0, os.path.dirname(evaluator))
 module = importlib.import_module(os.path.splitext(os.path.basename(evaluator))[0])
-returned = module.evaluate(os.path.abspath(program))
+returned = module.evaluate(program)
 if inspect.isawaitable(returned):
     async def wait(awaitable):
         return await awaitable
@@ -249,8 +259,8 @@ print(json.dumps({"%s": module.evaluate("/home/job/starter")}))
 
 
 def _openevolve_command(e: Experiment) -> list[str]:
-    return ["python", "-c", OPENEVOLVE_SCORE, str(_value(e, "evaluator")), str(_value(e, "submit")),
-            str(_value(e, "metric"))]
+    return ["python", "-c", OPENEVOLVE_SCORE, posixpath.join("/home/job/original", str(_value(e, "evaluator"))),
+            posixpath.join("/home/job/starter", str(_value(e, "submit"))), str(_value(e, "metric"))]
 
 
 # framework -> the container command that prints the repo's own score on the starter. Karpathy and CORAL come later.
@@ -265,13 +275,13 @@ def docker_run(folder: Path, image: str, command: list[str], seconds: int, local
             image, "timeout", "-k", "10", str(seconds), *command]
 
 
-def _score_of(ran: Ran) -> tuple[object, str]:
-    """The value of the last KEY line, and a note when the run gave none."""
+def _score_of(ran: Ran, label: str) -> tuple[object, str]:
+    """The value of the last KEY line, and a note that names the run `label` when it gave none."""
     found, value = last_json(ran.stdout)
     if ran.code == 0 and found:
         return value, ""
     why = "timed out" if ran.timed_out else f"exit {ran.code}" if ran.code != 0 else "printed no result"
-    return None, f"a run gave no score ({why}: {_tail(ran, 200)})"
+    return None, f"{label} gave no score ({why}: {_tail(ran, 200)})"
 
 
 def _score(e: Experiment, spec: dict, folder: Path, local: bool, gpu: bool) -> tuple[Step, str]:
@@ -289,8 +299,8 @@ def _score(e: Experiment, spec: dict, folder: Path, local: bool, gpu: bool) -> t
     def run(command: list[str]) -> Ran:
         return run_command(docker_run(folder, spec["image"], command, inside, local, gpu), inside + HOST_EXTRA)
 
-    originals = [_score_of(run(REPO_SCORE[e.framework](e))) for _ in range(2)]
-    generated, note = _score_of(run(["python", "-c", GENERATED_SCORE]))
+    originals = [_score_of(run(REPO_SCORE[e.framework](e)), f"repo's run {i}") for i in (1, 2)]
+    generated, note = _score_of(run(["python", "-c", GENERATED_SCORE]), "the generated run")
     metric, lower = str(_value(e, "metric")), _value(e, "direction") == "lower"
     name = "neg_" + metric if lower else metric
     objectives = generated.get("objectives") if isinstance(generated, dict) else None
