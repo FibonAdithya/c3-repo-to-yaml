@@ -1,0 +1,20 @@
+# Three researchers on the tour problem. It stops after six scored attempts, or at 10 minutes or $1.
+kind: Swarm
+metadata:
+  name: researchers
+spec:
+  parts:
+    - parts/researcher.yaml
+    - ../problems/tour/evaluator.yaml
+  limits:
+    usd: 1
+    minutes: 10
+  params:
+    model: openai/gpt-6-luna
+    starter: ../problems/tour/starter
+    agents: 3
+    attempts: 6
+    working_prompt: "Make one change you expect to improve the score, test it, then submit with a short note on what you tried. Your last kept version scored {ref('last-kept').objectives}; read the scores table to see what the others tried."
+  scores: store/scores
+  stop:
+    when: "size(store('scores')) >= params.attempts"

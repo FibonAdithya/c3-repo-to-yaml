@@ -1,0 +1,35 @@
+# The problem evaluator of TIG's job_scheduling challenge (branch test/blank_slate, commit ae569dc): the first
+# instances_per_scenario seeds of the dataset it is given x 5 scenarios. Its datasets are in datasets/.
+# What a score means: Mean over its instances (instances_per_scenario seeds of the dataset x 5 scenarios) of TIG quality (sota_makespan - makespan)/sota_makespan, unscaled; no score if any instance is invalid.
+# Notes:
+#   - Track.n is ignored by generate_instance on this branch (and on main): 50 jobs, 30 machines, 30 op types are hard-coded. The judge passes n=50.
+#   - An instance is invalid on a compile error, panic, Err, no save, >10 s, an infeasible schedule or one worse than greedy. A solver with any invalid instance has no score (#75: a failed evaluation gives no penalty value; each used to count -1, and swarms already saw no score unless all 20 were valid). Reliability comes first; the mean quality over the valid instances is in the feedback, per scenario too.
+#   - On timeout the instance is invalid rather than judged on the last saved solution (TIG's runtime uses fuel limits and keeps the last save). Chosen for simplicity and to match the spec; solvers must self-limit (~8.5 s).
+#   - Modal's CPUs are ~3x slower than this dev box: the starter takes <=0.9 s/instance and the sota baseline (effort 1) ~12 s, i.e. TIG's sota itself would time out. The improved candidate stops at 7 s.
+#   - Greedy reproduces exactly in the judge (starter makespan == judge greedy on all 20), despite std HashMap randomness in the baseline's tie-breaks.
+#   - The solver runs as the unprivileged user on the instance only (JSON of Challenge); seeds stay hidden. Verification uses TIG's own unhidden evaluate_makespan / evaluate_solution in a root-only judge binary built in prepare.
+#   - Agents' workspaces need Rust + the same crates to test locally; reuse image/Dockerfile for the workspace image (the scaffold's choice).
+# Caveat: n in TIG's Track is ignored by this version of generate_instance (50 jobs, 30 machines, 30 operation types are fixed).
+# Caveat: Per instance: TIG's evaluate_solution quality (sota_makespan - makespan)/sota_makespan, unscaled. A failure, a panic, >10 s or a schedule worse than greedy makes the instance invalid, and a solver with any invalid instance has no score.
+# Caveat: Built with nightly-2025-02-10, the toolchain in TIG's Dockerfile.dev; opt-level 3 without LTO (TIG's release profile uses LTO, codegen-units=1).
+# The judge program in judge/ is the problem's own (evaluate.py, prepare.py); entry.py runs it on a
+# version (judge_program.py). Every objective it returns is higher-is-better.
+kind: Function
+metadata:
+  name: evaluator
+spec:
+  description: Compiles the submitted TIG solver offline, runs it on instances of five scenarios from the seeds it is given, scores TIG's evaluate_solution quality.
+  image: ghcr.io/c3-research/judge-tig-job-scheduling:bceca35fa4e1
+  workspace: judge  # judge/ beside this file: the job's working folder
+  entrypoint: entry.py:evaluate
+  data:
+    seeds: "=params.seeds"  # a folder holding seeds.json: datasets/seeds_4 or seeds_8, or a c3 data resource
+  inputs:
+    version: files
+    instances_per_scenario: number
+  outputs:
+    objectives: map
+    status: text
+    feedback: text
+    summary: text
+  timeout: 25m  # the first call on a job also builds the judge binary and the baselines (prepare.py): about 2 min

@@ -1,0 +1,29 @@
+# CORAL: N agents for the whole run, each with its own copy and memory, split into groups that share scores, notes
+# and skills. Every submitted change stays (no revert). After each score the agent reflects into its group's notes.
+kind: Swarm
+metadata:
+  name: coral
+spec:
+  parts:
+    - parts/coral.yaml
+    - ../problems/tig_job_scheduling/evaluator.yaml
+  limits:
+    usd: 5
+    minutes: 30
+  # N, I, P, E, and the description's other numbers
+  params:
+    model: openai/gpt-6-luna
+    starter: ../problems/tig_job_scheduling/starter
+    seeds: ../problems/tig_job_scheduling/datasets/seeds_4
+    evaluator_inputs:
+      instances_per_scenario: 4
+    agents: 4
+    groups: 2
+    pivot_after: 3
+    move_every: 8
+    tidy_every: 10
+    movers: 2
+    recent_attempts: 20
+    working_prompt: "Improve the program. Read your group's scores, notes and skills first; post a skill when you find a reusable one. Submit when you think a change is better."
+    reflecting_prompt: "Your change scored {event.value.objectives} (your best: {best('scores', {'agent': self.id}).objectives}). Post one short note to your group's notes on what it taught you."
+  scores: store/scores

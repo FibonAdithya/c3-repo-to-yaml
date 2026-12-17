@@ -1,0 +1,17 @@
+# The same researchers with scripted agents: no model calls, no model key, 5 minutes.
+kind: Swarm
+metadata:
+  name: researchers-scripted
+spec:
+  parts:
+    - parts/researcher.yaml
+    - ../problems/tour/evaluator.yaml
+  limits:
+    usd: 1
+    minutes: 5
+  params:
+    model: scripted
+    starter: ../problems/tour/starter
+    agents: 2
+    working_prompt: "Make one change you expect to improve the score, test it, then submit with a short note on what you tried. Your last kept version scored {ref('last-kept').objectives}; read the scores table to see what the others tried."
+  scores: store/scores

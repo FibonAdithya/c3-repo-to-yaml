@@ -1,0 +1,15 @@
+# The tour problem's evaluator: runs the submitted solution.py's tour() on 200 fixed cities and measures the tour.
+kind: Function
+metadata:
+  name: evaluator
+spec:
+  description: Runs the submission's tour() on 200 fixed cities and measures the closed tour it returns.
+  image: python:3.12
+  entrypoint: evaluate.py:evaluate
+  inputs:
+    version: files
+  outputs:
+    objectives: map
+    status: text
+    feedback: text
+  timeout: 2m

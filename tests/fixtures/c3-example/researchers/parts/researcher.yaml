@@ -1,0 +1,78 @@
+# The researcher: its Role and AgentSet, the scores table and each researcher's last kept version.
+kind: Role
+metadata:
+  name: researcher
+spec:
+  initial: working
+  states:
+    working:
+      run:
+        instruct: "=params.working_prompt"
+        tools:
+          - read:scores
+        limit:
+          minutes: 10
+        after:
+          submit:
+            do:
+              - set:
+                  note: "=event.note"
+            then: scoring
+          otherwise: working
+    scoring:
+      do:
+        - call:
+            fn: evaluator
+      on:
+        returned:
+          - when: "dominates(event.value, ref('last-kept'))"
+            do:
+              - put:
+                  store: scores
+                  item:
+                    version: "=event.value.version"
+                    score: "=event.value.score"
+                    objectives: "=event.value.objectives"
+                    agent: "=self.id"
+                    text: "kept: {context.note}"
+              - copy:
+                  from: workspace
+                  to: ref/last-kept
+            then: working
+          - do:
+              - put:
+                  store: scores
+                  item:
+                    version: "=event.value.version"
+                    score: "=event.value.score"
+                    objectives: "=event.value.objectives"
+                    agent: "=self.id"
+                    text: "undone: {context.note}"
+              - copy:
+                  from: ref/last-kept
+                  to: workspace
+            then: working
+        failed: working
+---
+kind: AgentSet
+metadata:
+  name: researcher
+spec:
+  role: researcher
+  replicas: "=params.agents"
+  template:
+    model: "=params.model"
+    starter: "=params.starter"
+---
+kind: Store
+metadata:
+  name: scores
+spec:
+  type: log
+---
+kind: Ref
+metadata:
+  name: last-kept
+spec:
+  per: agent
+  initial: starter

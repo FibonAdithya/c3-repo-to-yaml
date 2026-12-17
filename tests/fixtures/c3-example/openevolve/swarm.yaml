@@ -1,0 +1,200 @@
+# OpenEvolve: W agents, each starting every iteration with no memory (as OpenEvolve's one-shot iterations do). It is
+# shown a good program from its island's MAP-Elites archive (niches by code length and score), plus a few strong others
+# with their scores and errors, and proposes an improved version; the result is kept only if it beats the program in
+# its niche. Every E iterations each island's best program is copied to the next island. The run ends after G iterations.
+kind: Role
+metadata:
+  name: mutator
+spec:
+  initial: picking
+  context:
+    parent:
+      score: none
+      objectives: none
+      feedback: "none: the archive is still empty, so this is the starter"
+    inspirations: []
+  states:
+    picking:
+      do:
+        - call:
+            fn: map-elites.sample
+            with:
+              exploit: 0.7
+              k: 2
+            into: pick
+      on:
+        returned:
+          do:
+            - set:  # a fresh start each iteration: the sampled parent, or the starter while the archive is empty
+                parent: "=context.pick.parent != null ? context.pick.parent : {'score': ref('starter').score, 'objectives': ref('starter').objectives, 'feedback': 'none: the archive is still empty, so this is the starter'}"
+            - copy:
+                from: "=context.pick.parent != null ? context.pick.parent.version : ref('starter').version"
+                to: workspace
+            - set:
+                inspirations: "=context.pick.inspirations.map(i, {'score': score_text(i), 'errors': i.feedback, 'code': code(i.version)})"
+          then: mutating
+        failed: mutating
+    mutating:
+      run:
+        instruct: "=params.mutating_prompt"
+        limit:
+          minutes: 5
+        after:
+          submit: scoring
+          otherwise: picking
+    scoring:
+      do:
+        - call:
+            fn: evaluator
+            record:
+              store: scores
+              item:
+                agent: "=self.id"
+                island: "=self.labels.island"
+      on:
+        returned:
+          do:
+            - call:
+                fn: map-elites.insert  # kept only if its cell is empty or it beats the program there
+                with:
+                  item:
+                    version: "=event.value.version"
+                    score: "=event.value.score"
+                    objectives: "=event.value.objectives"
+                    feedback: "=event.value.feedback"
+                    code_length: "=size(code(event.value.version))"
+                    island: "=self.labels.island"
+                  features:
+                    - code_length
+                    - score
+                  bins:
+                    - 6
+                    - 6
+          then: picking
+        failed: picking
+---
+kind: AgentSet
+metadata:
+  name: mutator
+spec:
+  role: mutator
+  replicas: "=params.at_once"
+  spread:
+    label: island
+    count: "=params.islands"
+  template:
+    model: "=params.model"
+    conversation: fresh
+    starter: "=params.starter"
+---
+kind: Store
+metadata:
+  name: archive
+spec:  # kept by map-elites.insert: one program per cell
+  type: collection
+  per: island
+---
+kind: Ref
+metadata:
+  name: starter
+spec:
+  initial: starter
+---
+kind: Store
+metadata:
+  name: scores
+spec:
+  type: log
+---
+kind: Function
+metadata:
+  name: map-elites
+spec:
+  image: python:3.12  # the image this Function runs in
+  state:  # the caller's island, or the part a call names
+    store: archive
+  ops:
+    insert:
+      entrypoint: functions/map_elites.py:insert
+      inputs:
+        item: map
+        features: list
+        bins: list
+      outputs:
+        kept: boolean
+    sample:
+      entrypoint: functions/map_elites.py:sample
+      readOnly: true
+      inputs:
+        exploit: number
+        k: number
+      outputs:
+        parent: any
+        inspirations: list
+---
+kind: Function
+metadata:
+  name: ring-migrants
+spec:
+  image: python:3.12  # the image this Function runs in
+  entrypoint: functions/islands.py:ring_migrants
+  inputs:
+    archive: list
+    islands: number
+    k: number
+  outputs:
+    migrants: list
+---
+kind: Rule
+metadata:
+  name: copy-best-to-next-island
+spec:
+  on:
+    event: posted
+    where: "event.store == 'scores'"
+    count: "=params.migrate_every"
+  do:
+    - call:
+        fn: ring-migrants
+        with:
+          archive: "=store_all('archive')"
+          islands: "=params.islands"
+          k: 1
+        into: swarm.ring
+        do:  # when it returns
+          - call:
+              fn: map-elites.insert
+              part: "=m.island"
+              with:
+                item: "=m"
+                features:
+                  - code_length
+                  - score
+                bins:
+                  - 6
+                  - 6
+            each: "swarm.ring.migrants"
+            as: m
+---
+kind: Swarm
+metadata:
+  name: openevolve
+spec:
+  parts:
+    - ../problems/circle_packing/evaluator.yaml
+  limits:
+    usd: 5
+    minutes: 30
+  params:  # I, W, E, G
+    model: openai/gpt-6-luna
+    starter: ../problems/circle_packing/starter
+    islands: 2
+    at_once: 4
+    migrate_every: 20
+    iterations: 400
+    mutating_prompt: >-
+      Improve the program in your workspace (it scored {context.parent.objectives}; errors and feedback:
+      {context.parent.feedback}), then submit. Other strong programs on your island: {context.inspirations}
+  scores: store/scores
+  stop:
+    when: "size(store('scores')) >= params.iterations"

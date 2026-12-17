@@ -1,0 +1,138 @@
+# CORAL's parts: the researcher Role and AgentSet, its stores, the best-recent Function and two Rules. Every value
+# that varies is a param, set by the experiment file that lists this part (../swarm.yaml).
+kind: Role
+metadata:
+  name: researcher
+spec:
+  initial: working
+  states:
+    working:
+      run:
+        instruct: "=params.working_prompt"
+        tools:
+          - read:scores
+          - read:notes
+          - read:skills
+          - post:skills
+        limit:
+          minutes: 15
+        after:
+          submit:
+            do:
+              - set:
+                  note: "=event.note"
+            then: scoring
+          otherwise: working
+    scoring:
+      do:
+        - call:
+            fn: evaluator
+            with: "=params.evaluator_inputs"  # what the problem's evaluator takes besides the version, e.g. {instances_per_scenario: 4}
+            record:
+              store: scores
+              item:
+                agent: "=self.id"
+                note: "=context.note"
+      on:
+        returned:
+          do:
+            - tell: "You have not beaten your best score in {since_best('scores', {'agent': self.id})} attempts: try a different approach."
+              when: "since_best('scores', {'agent': self.id}) >= params.pivot_after"
+          then: reflecting
+        failed: working
+    reflecting:
+      run:
+        instruct: "=params.reflecting_prompt"
+        tools:
+          - read:notes
+          - post:notes
+        workspace: none
+        limit:
+          minutes: 3
+        after:
+          otherwise: working
+---
+kind: AgentSet
+metadata:
+  name: researcher
+spec:
+  role: researcher
+  replicas: "=params.agents"
+  spread:
+    label: group
+    count: "=params.groups"
+  template:
+    model: "=params.model"
+    starter: "=params.starter"
+---
+kind: Store
+metadata:
+  name: scores
+spec:
+  type: log
+  per: group
+---
+kind: Store
+metadata:
+  name: notes
+spec:
+  type: log
+  per: group
+---
+kind: Store
+metadata:
+  name: skills
+spec:
+  type: log
+  per: group
+---
+kind: Function
+metadata:
+  name: best-recent
+spec:
+  image: python:3.12  # the image this Function runs in
+  entrypoint: recent.py:best_recent
+  inputs:
+    scores: list
+    among: list
+    window: number
+    k: number
+  outputs:
+    agents: list
+---
+kind: Rule
+metadata:  # the agent whose score was the Nth tidies its group's notes
+  name: tidy-notes
+spec:
+  on:
+    event: posted
+    where: "event.store == 'scores'"
+    count: "=params.tidy_every"
+  do:
+    - tell:
+        to: "=event.agent"
+        text: "Before you go on: tidy your group's notes (merge repeats, drop outdated ones) and post the tidy version."
+---
+kind: Rule
+metadata:  # weakest: the group whose members' best score is lowest
+  name: move-to-weakest-group
+spec:
+  on:
+    event: posted
+    where: "event.store == 'scores'"
+    count: "=params.move_every"
+  when: "size(labels('group')) > 1"
+  do:
+    - call:
+        fn: best-recent
+        with:
+          scores: "=store_all('scores')"
+          among: "=agents().filter(a, a.labels.group != weakest('group')).map(a, a.id)"
+          window: "=params.recent_attempts"
+          k: "=params.movers"
+        into: swarm.movers
+        do:  # when it returns
+          - move:  # code and memory go with them
+              select: "=swarm.movers.agents"
+              to:
+                group: "=weakest('group')"

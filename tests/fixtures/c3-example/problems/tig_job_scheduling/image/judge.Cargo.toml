@@ -1,0 +1,16 @@
+[package]
+name = "judge"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1.0.81"
+serde_json = "1.0.113"
+tig-challenges = { path = "/opt/tig/monorepo/tig-challenges", features = ["job_scheduling"] }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+debug = false
+incremental = false

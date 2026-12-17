@@ -1,0 +1,27 @@
+# Judge for OpenEvolve's circle_packing example (n=26): sum of radii of a valid packing in the unit square.
+# What a score means: Sum of radii of 26 circles packed in the unit square (none if the packing is invalid); AlphaEvolve 2.635.
+# Notes:
+#   - Validity rules and the 1e-6 tolerance are copied from OpenEvolve's evaluator.py; invalid packings (or crash/timeout) have no score (OpenEvolve gives them 0).
+#   - We report the raw sum of radii rather than OpenEvolve's combined_score (= sum / 2.635); the ratio is in feedback.
+#   - Program time limit 120 s (OpenEvolve config uses 60 s for evaluator.timeout and 600 s inside run_with_timeout).
+#   - Results come back as JSON from the unprivileged process (OpenEvolve used pickle, unsafe for a judge running as root).
+# Caveat: Validity checks replicate OpenEvolve's evaluator.py: overlap and boundary tolerance 1e-6, no NaN, no negative radius, shapes (26,2)/(26,). Invalid => no score (OpenEvolve gives 0).
+# Caveat: Score is the raw sum of radii (OpenEvolve's combined_score is this divided by 2.635).
+# The judge program in judge/ is the problem's own (evaluate.py); entry.py runs it on a
+# version (judge_program.py). Every objective it returns is higher-is-better.
+kind: Function
+metadata:
+  name: evaluator
+spec:
+  description: Runs the submitted program's run_packing(), checks the packing with OpenEvolve's tolerances, scores the sum of radii.
+  image: ghcr.io/c3-research/judge-circle-packing:5addac00a376
+  workspace: judge  # judge/ beside this file: the job's working folder
+  entrypoint: entry.py:evaluate
+  inputs:
+    version: files
+  outputs:
+    objectives: map
+    status: text
+    feedback: text
+    summary: text
+  timeout: 5m  # the program itself gets 120 s (PROGRAM_SECONDS in evaluate.py)

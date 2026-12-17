@@ -1,0 +1,95 @@
+# Karpathy autoresearch: one researcher edits its code, runs it, and keeps the change only if the score beats the
+# last kept version (otherwise the code goes back to it). Every attempt adds a row to a results table it reads.
+kind: Role
+metadata:
+  name: researcher
+spec:
+  initial: working
+  states:
+    working:
+      run:
+        instruct: "=params.working_prompt"
+        tools:
+          - read:scores
+        limit:
+          minutes: "=params.training_run_minutes"
+        after:
+          done: working
+          error: working
+          otherwise:
+            do:
+              - set:
+                  note: "=event.note"
+            then: scoring
+    scoring:
+      do:
+        - call:
+            fn: evaluator
+      on:
+        returned:
+          - when: "dominates(event.value, ref('last-kept'))"
+            do:
+              - put:
+                  store: scores
+                  item:
+                    version: "=event.value.version"
+                    score: "=event.value.score"
+                    objectives: "=event.value.objectives"
+                    agent: "=self.id"
+                    text: "{event.value.objectives} kept: {context.note}"
+              - copy:
+                  from: workspace
+                  to: ref/last-kept
+            then: working
+          - do:
+              - put:
+                  store: scores
+                  item:
+                    version: "=event.value.version"
+                    score: "=event.value.score"
+                    objectives: "=event.value.objectives"
+                    agent: "=self.id"
+                    text: "{event.value.objectives} discarded: {context.note}"
+              - copy:
+                  from: ref/last-kept
+                  to: workspace
+            then: working
+        failed: working
+---
+kind: AgentSet
+metadata:
+  name: researcher
+spec:
+  role: researcher
+  replicas: 1
+  template:
+    model: "=params.model"
+    starter: "=params.starter"
+---
+kind: Store
+metadata:
+  name: scores  # the results table
+spec:
+  type: log
+---
+kind: Ref
+metadata:
+  name: last-kept
+spec:
+  initial: starter  # the starter, scored once at the start; moved only by the copy above
+---
+kind: Swarm
+metadata:
+  name: autoresearch
+spec:
+  parts:
+    - ../problems/circle_packing/evaluator.yaml
+  limits:
+    usd: 5
+    minutes: 30
+  params:
+    model: openai/gpt-5.1-codex-mini
+    starter: ../problems/circle_packing/starter
+    training_run_minutes: 10  # T: the run happens inside the agent's turn, so T is the turn's limit
+    working_prompt: "Read the code and the results table, change the one file you may edit, run it, then submit."
+  scores: store/scores

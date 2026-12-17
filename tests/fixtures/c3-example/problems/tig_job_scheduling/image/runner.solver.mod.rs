@@ -1,0 +1,1 @@
+pub fn solve_challenge(_c: &tig_challenges::job_scheduling::Challenge, _s: &dyn Fn(&tig_challenges::job_scheduling::Solution) -> anyhow::Result<()>, _h: &Option<serde_json::Map<String, serde_json::Value>>) -> anyhow::Result<()> { Ok(()) }
