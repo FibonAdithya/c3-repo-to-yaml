@@ -570,3 +570,91 @@ def test_coral_report_has_one_private_warning_naming_judge_private(tmp_path):
     report = (out / "REPORT.md").read_text()
     warnings = [line for line in report.splitlines() if "not fully hidden" in line]
     assert len(warnings) == 1 and "judge/private/" in warnings[0] and "judge/original/" not in warnings[0], warnings
+
+
+# --- Fix round 2: compile refuses a folder whose starter holds a private file --------------------------------------
+
+def addpriv(tmp_path: Path, binary: bool) -> Path:
+    """The reviewer's probe: workspace is the task folder (with seed/), private answers/, and a folder hidden/ with a
+    text file and, when `binary`, a binary one. Scaffolded; returns the output folder."""
+    root = tmp_path / "repo"
+    task = root / "t"
+    for name in ("seed", "answers", "hidden"):
+        (task / name).mkdir(parents=True)
+    (task / "task.yaml").write_text(BASE + "  private:\n    - answers\nworkspace:\n  repo_path: .\n")
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    (task / "answers" / "key.txt").write_text("the answer\n")
+    (task / "hidden" / "h.txt").write_text("a secret\n")
+    if binary:
+        (task / "hidden" / "blob.npz").write_bytes(b"\x00binary")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == (3 if binary else 0)
+    return out
+
+
+def edit_problem(out: Path, **fields) -> None:
+    doc = yaml.safe_load((out / "experiment.yaml").read_text())
+    for name, change in fields.items():
+        doc["problem"][name] = change(doc["problem"].get(name))
+    (out / "experiment.yaml").write_text(HEADER + yaml.safe_dump(doc, sort_keys=False))
+
+
+def snapshot(out: Path) -> dict:
+    return {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("binary", [True, False])
+def test_compile_refuses_a_private_entry_whose_files_are_in_the_starter(tmp_path, capsys, binary):
+    out = addpriv(tmp_path, binary)
+    changes = {"private": lambda f: {**f, "value": f["value"] + ["hidden"]}}
+    if binary:
+        changes["data"] = lambda f: {"value": "in the image", "status": "read"}
+    edit_problem(out, **changes)
+    before = snapshot(out)
+    capsys.readouterr()
+    assert main(["compile", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "repo/hidden/h.txt" in err and "--force" in err, err
+    assert snapshot(out) == before
+
+
+def test_hand_settled_private_keeping_old_candidates_gets_the_private_message(tmp_path, capsys):
+    root = tmp_path / "repo"
+    task = root / "task"
+    (task / "seed").mkdir(parents=True)
+    (task / "answers").mkdir()
+    (task / "answers" / "key.txt").write_text("the answer\n")
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    (task / "task.yaml").write_text(BASE + "  private: answers\nworkspace:\n  repo_path: ./seed\n")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    edit_problem(out, private=lambda f: {**f, "value": ["answers"], "status": "read"})
+    assert yaml.safe_load((out / "experiment.yaml").read_text())["problem"]["private"]["candidates"] == ["answers"]
+    capsys.readouterr()
+    assert main(["compile", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "judge/private/" in err and "editable path" not in err, err
+
+
+def test_a_private_entry_the_repo_does_not_have_compiles(tmp_path):
+    root, _ = make_task(tmp_path, BASE + "  private:\n    - nothere\n")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    assert load(out / "experiment.yaml").problem["private_absent"].value == ["nothere"]
+    assert main(["compile", str(out)]) == 0
+
+
+def test_first_report_line_names_the_rescaffold_only_when_a_point_needs_it(tmp_path):
+    root = tmp_path / "repo"
+    (root / "task" / "seed").mkdir(parents=True)
+    (root / "task" / "seed" / "program.py").write_text("VALUE = 1\n")
+    (root / "task" / "task.yaml").write_text(BASE + "  private: answers\n")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    first = (out / "REPORT.md").read_text().splitlines()[0]
+    assert "c3-scaffold on the repo again with --force" in first, first
+    root2, _ = make_task(tmp_path / "b", BASE)
+    out2 = tmp_path / "out2"
+    assert main([str(root2), "-o", str(out2)]) == 3              # no --image-repo: the image is unresolved
+    first = (out2 / "REPORT.md").read_text().splitlines()[0]
+    assert "c3-scaffold compile" in first and "--force" not in first, first

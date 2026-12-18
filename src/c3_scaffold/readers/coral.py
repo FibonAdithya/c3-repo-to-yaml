@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from c3_scaffold.blocks import conflicts, is_count, row
-from c3_scaffold.collect import COMPILED, DROPPED_FOLDER, left_out
+from c3_scaffold.collect import COMPILED, DROPPED_FOLDER, copies_any, left_out
 from c3_scaffold.compiler import default_settings
 from c3_scaffold.deps import _pyproject, _requirement_name
-from c3_scaffold.model import Experiment, Field
+from c3_scaffold.model import RESCAFFOLD, Experiment, Field
 from c3_scaffold.readers import (MISSING, Candidate, YamlDoc, experiment_name, experiment_source, field, read_text,
                                  rel, unresolved)
 
@@ -125,7 +125,7 @@ def _mapping_or_list(r: _Reader, key: str, kind: type, default: Any) -> Field:
 
 
 PRIVATE_FIX = ("Correct grader.private in the repo's task.yaml so that every entry is a path inside the task folder, "
-               "then run c3-scaffold on the repo again with --force. Editing experiment.yaml cannot settle this, "
+               f"then {RESCAFFOLD}. Editing experiment.yaml cannot settle this, "
                "because compile has no repo to copy from. Until then the workspace is not written, because we cannot "
                "tell which of its files are private.")
 
@@ -154,10 +154,21 @@ def _private(r: _Reader) -> Field:
                           f"task folder; we copy private files only from below it. {PRIVATE_FIX}", candidates=inside)
     f = field(v, "read", where)
     missing = [entry for entry in v if not (r.task_dir / entry).exists()]
-    if missing:             # CORAL skips a missing private path; the report says so, from this list
-        f.candidates = missing
+    if missing:             # CORAL skips a missing private path
         f.why = f"not in the repo: {', '.join(missing)}"
     return f
+
+
+def _private_absent(r: _Reader, private: Field) -> Field | None:
+    """The grader.private entries of which judge/private/ will hold nothing: the repo has no such path, or the writer's
+    rules leave out every file of it. compile allows exactly these to be absent from judge/private/."""
+    if private.status == "unresolved":
+        return None
+    absent = [entry for entry in private.value if not copies_any(r.task_dir / entry)]
+    if not absent:
+        return None
+    return field(absent, "read", private.source, "grader.private entries that the repo does not have, or whose every "
+                                                 "file is left out (problem.data names those files)")
 
 
 def _workspace(r: _Reader) -> Field:
@@ -423,6 +434,9 @@ def read_coral(root: Path, c: Candidate, config: Path | None) -> Experiment:
         "private": _private(r),
         "workspace": workspace,
     }
+    absent = _private_absent(r, problem["private"])
+    if absent is not None:
+        problem["private_absent"] = absent
     data = _data(r, workspace, problem["private"])
     if data is not None:
         problem["data"] = data

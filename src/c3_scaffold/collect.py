@@ -108,3 +108,13 @@ def left_out(path: Path, root: Path) -> list[tuple[str, str]]:
     else:
         found = []
     return [(Path(os.path.relpath(p, root)).as_posix(), reason) for p, reason in found]
+
+
+def copies_any(path: Path) -> bool:
+    """True when the writer would copy at least one file at or below `path` (a file or a folder)."""
+    path = Path(path)
+    if path.is_symlink() or not path.exists():
+        return False
+    if path.is_dir():
+        return _folder_reason(path.name) is None and bool(_walk(path, None)[0])
+    return _file(path)[1] is None

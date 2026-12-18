@@ -7,7 +7,7 @@ from pathlib import Path
 
 from c3_scaffold.deps import dockerfile
 from c3_scaffold.frameworks import KEY, UNRESOLVED, Files, Framework, RepoRun, problem_value, value
-from c3_scaffold.model import Experiment, ExperimentError
+from c3_scaffold.model import RESCAFFOLD, Experiment, ExperimentError
 from c3_scaffold.readers.coral import GRADER, read_coral
 
 DIRECTIONS = {"higher": "maximize", "lower": "minimize"}
@@ -104,17 +104,27 @@ def _coral_private(e: Experiment, task_files: dict[str, bytes]) -> dict[str, byt
 
 
 def _coral_compile_check(e: Experiment, out: Path) -> None:
-    """compile copies no repo files, so every private entry must already be in judge/private/, unless the repo does
-    not have it or the writer left its files out (problem.data then names them)."""
-    f = e.problem.get("private")
-    missing_in_repo = set(f.candidates) if f is not None and f.status != "unresolved" else set()
+    """compile copies no repo files and moves none, so it refuses (1) a folder where a file under starter/repo/ or
+    judge/original/repo/ lies inside a private entry, and (2) a private entry that judge/private/ does not hold,
+    unless the scaffold recorded it in problem.private_absent."""
+    roots = _private_roots(e)
+    layers = _list(e, "workspace")
+    for where in ("starter/repo", "judge/original/repo"):
+        base = out / where
+        files = sorted(p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()) if base.is_dir() else []
+        for name in files:
+            # We cannot tell from the folder which layer a file came from, so any layer that maps it inside a
+            # private entry is enough to refuse.
+            if any(_is_private(e, posixpath.join(layer, name), roots) for layer in layers):
+                raise ExperimentError(f"{where}/{name} lies inside an entry of problem.private, and compile cannot move "
+                                      f"files; {RESCAFFOLD}. Nothing was changed.")
+    absent = e.problem.get("private_absent")
+    allowed = set(absent.value) if absent is not None and isinstance(absent.value, list) else set()
     for entry in _list(e, "private"):
-        if entry in missing_in_repo or _lost(e, [entry]):     # not in the repo, or its files were left out (data)
-            continue
-        if not (out / "judge" / "private" / posixpath.basename(entry)).exists():
+        if entry not in allowed and not (out / "judge" / "private" / posixpath.basename(entry)).exists():
             raise ExperimentError(f"problem.private names {entry}, but judge/private/ of {out} does not hold it; "
                                   "compile copies no repo files, so correct grader.private in the repo's task.yaml and "
-                                  "run c3-scaffold on the repo again (with --force). Nothing was changed.")
+                                  f"{RESCAFFOLD}. Nothing was changed.")
 
 
 def _coral_folders(e: Experiment) -> list[str]:
@@ -205,10 +215,10 @@ def _coral_notes(e: Experiment) -> list[str]:
     private = _list(e, "private")
     if private:
         notes.append(f"grader.private ({', '.join(private)}) is copied to judge/private/ and not given to agents.")
-        missing = e.problem["private"].candidates
-        if missing:
-            notes.append(f"grader.private names {', '.join(missing)}, which is not in the repo; CORAL skips a "
-                         "missing private path, so the grader may fail without it.")
+        absent = e.problem.get("private_absent")
+        if absent is not None and absent.value:
+            notes.append(f"judge/private/ holds nothing of {', '.join(map(str, absent.value))}: the repo does not have "
+                         "it, or every file of it was left out, so the grader may fail without it.")
     workspace, secret = _lost(e, _list(e, "workspace")), _lost(e, private)
     if workspace:
         notes.append(f"Files of the workspace were left out: {', '.join(workspace)}. Agents and the evaluator do not "

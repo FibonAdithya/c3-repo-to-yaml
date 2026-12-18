@@ -9,6 +9,9 @@ from c3_scaffold.blocks import BLOCKS, check_value, is_count
 from c3_scaffold.yamlio import dump_all, load_one
 
 STATUSES = ("read", "inferred", "default", "unresolved")
+# The words that a field's reason uses when only scaffolding the repo again can settle it; REPORT.md's first line looks
+# for them.
+RESCAFFOLD = "run c3-scaffold on the repo again with --force"
 FRAMEWORKS = ("karpathy", "openevolve", "coral")
 SECTIONS = ("problem", "loop", "settings")
 HEADER = (

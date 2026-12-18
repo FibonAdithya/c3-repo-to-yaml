@@ -4,7 +4,7 @@ from typing import Any
 
 from c3_scaffold import frameworks
 from c3_scaffold.blocks import effective_exchange, is_count
-from c3_scaffold.model import SECTIONS, Experiment
+from c3_scaffold.model import RESCAFFOLD, SECTIONS, Experiment
 
 UPLOADED = ("swarm.yaml", "evaluator.yaml", "recent.py", "judge", "starter")   # what `c3 swarm start` sends
 MAX_FILES = 2000
@@ -14,6 +14,8 @@ VALUE_WIDTH = 70
 SETTLED = ("Every field is settled, but the folder is not checked yet: run `c3-scaffold check {folder}` to decide "
            "whether it is ready.")
 NOT_READY = "Not ready: settle the points under \"To settle\", then run `c3-scaffold compile {folder}`."
+NOT_READY_RESCAFFOLD = ("Not ready: settle the points under \"To settle\". For the points that say so, " + RESCAFFOLD
+                        + "; for the others, run `c3-scaffold compile {folder}`.")
 PRIVATE_GAP = ("On c3, submitted code runs as the same user as the judge and its network is not cut off, so the files "
                "in {folder} are not fully hidden from a submission.")
 SECTION_TITLES = {"read": ("Read from the repo", "source"), "inferred": ("Inferred", "evidence"),
@@ -97,7 +99,10 @@ def render(e: Experiment, left_out: list[str], out: Path, *, files_in: Path | No
     """The report for the folder `out`. `files_in` is where its files are now, when they are not in `out` yet."""
     files_in = files_in if files_in is not None else out
     reasons = not_ready(e, files_in)
-    lines = [(NOT_READY if reasons else SETTLED).format(folder=out), "", f"# {e.name}", "",
+    unresolved = [getattr(e, section)[key] for section, key in (name.split(".", 1) for name in e.unresolved())]
+    rescaffold = any(RESCAFFOLD in f.why for f in unresolved)       # a field that only a new scaffold can settle
+    first = SETTLED if not reasons else NOT_READY_RESCAFFOLD if rescaffold else NOT_READY
+    lines = [first.format(folder=out), "", f"# {e.name}", "",
              f"Repo {e.source.get('repo', '')}, commit {e.source.get('commit') or 'unknown'}, "
              f"task `{e.source.get('task', '.')}`, framework {e.framework}. Folder {out}.", ""]
     if reasons:
