@@ -19,6 +19,8 @@ SYMLINK = "a symbolic link, which is never followed"
 DROPPED_FOLDER = "a folder that c3 leaves out"
 COMPILED = "compiled Python, which c3 leaves out"
 NOT_TEXT = "not a UTF-8 text file, and c3 uploads text only"
+MAX_BYTES = 10_000_000          # c3 uploads at most 10 MB of text for the whole swarm
+FIRST_BLOCK = 65536             # bytes read first; a NUL byte in them ends the read
 
 
 def _folder_reason(name: str) -> str | None:
@@ -50,13 +52,21 @@ def _is_text(data: bytes) -> bool:
 
 
 def _file(p: Path) -> tuple[bytes | None, str | None]:
-    """The bytes of a file that may be copied, or None and the reason it is left out."""
-    mode = os.lstat(p).st_mode
-    reason = (SYMLINK if stat.S_ISLNK(mode) else
-              "not a regular file" if not stat.S_ISREG(mode) else _file_reason(p.name))
+    """The bytes of a file that may be copied, or None and the reason it is left out. The size and the first block
+    decide before the rest is read, so a large binary file is never read whole."""
+    info = os.lstat(p)
+    reason = (SYMLINK if stat.S_ISLNK(info.st_mode) else
+              "not a regular file" if not stat.S_ISREG(info.st_mode) else _file_reason(p.name))
     if reason is not None:
         return None, reason
-    data = p.read_bytes()
+    if info.st_size > MAX_BYTES:
+        return None, (f"{info.st_size:,} bytes, more than the 10 MB that c3 uploads for the whole swarm, so it is "
+                      "left out without being read")
+    with open(p, "rb") as handle:
+        data = handle.read(FIRST_BLOCK)
+        if b"\x00" in data:
+            return None, NOT_TEXT
+        data += handle.read()
     return (data, None) if _is_text(data) else (None, NOT_TEXT)
 
 

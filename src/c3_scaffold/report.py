@@ -4,11 +4,11 @@ from typing import Any
 
 from c3_scaffold import frameworks
 from c3_scaffold.blocks import effective_exchange, is_count
+from c3_scaffold.collect import MAX_BYTES
 from c3_scaffold.model import RESCAFFOLD, SECTIONS, Experiment
 
 UPLOADED = ("swarm.yaml", "evaluator.yaml", "recent.py", "judge", "starter")   # what `c3 swarm start` sends
 MAX_FILES = 2000
-MAX_BYTES = 10_000_000
 VALUE_WIDTH = 70
 
 SETTLED = ("Every field is settled, but the folder is not checked yet: run `c3-scaffold check {folder}` to decide "
