@@ -284,3 +284,130 @@ def test_a_zero_minute_limit_is_not_a_timeout():
     assert (f.value, f.status) == (1500, "default")
     f = timeout("If a run exceeds 7 minutes, kill it.\n", "program.md")
     assert (f.value, f.status, f.source) == (420, "read", "program.md:1")
+
+
+# --- Fix round 1: goal words bind to their label ------------------------------------------------------------------
+
+def md(sentence: str, label: str = "val_loss") -> tuple:
+    metric, direction = metric_and_direction(f'grep "^{label}:" run.log\n\n{sentence}\n', "program.md")
+    return metric.value, direction.value, metric.status
+
+
+@pytest.mark.parametrize("sentence,label", [
+    ("Maximize throughput without increasing val_loss.", "val_loss"),
+    ("Keep the change with the highest improvement in val_bpb.", "val_bpb"),
+    ("Minimize the changes to train.py while improving eval_success_rate.", "eval_success_rate"),
+    ("You should not maximize val_bpb.", "val_bpb"),
+    ("To get the highest throughput, do not look at val_loss.", "val_loss"),
+    ("Why not the highest val_bpb? Because lower is better.", "val_bpb"),
+    ("get the lowest possible val_loss", "val_loss"),
+    ("We do not want the lowest val_loss.", "val_loss"),
+])
+def test_a_goal_word_that_does_not_bind_the_label_gives_nothing(sentence, label):
+    assert md(sentence, label) == (None, None, "unresolved")
+
+
+@pytest.mark.parametrize("sentence,expected", [
+    ("Minimize the val_loss.", ("val_loss", "lower", "read")),
+    ("val_loss: lower is better", ("val_loss", "lower", "read")),
+    ("Maximize throughput without increasing val_loss. Get the lowest val_loss.", ("val_loss", "lower", "read")),
+    ("Get the lowest the a val_loss.", (None, None, "unresolved")),
+    ("Get the highest an val_loss.", ("val_loss", "higher", "read")),
+    ("Get the lowest val_loss. Do not stop.", ("val_loss", "lower", "read")),
+])
+def test_bound_goal_forms(sentence, expected):
+    assert md(sentence) == expected
+
+
+def test_a_contesting_sentence_names_its_line():
+    metric, _ = metric_and_direction('grep "^loss:" run.log\n\nGet the lowest loss.\n\nNever minimize loss.\n',
+                                     "program.md")
+    assert metric.status == "unresolved" and "program.md:5" in metric.why
+
+
+def test_label_then_goal_across_a_sentence_end_does_not_count():
+    # One line, two sentences: per line the label and "lower is better" would be three characters apart.
+    assert md("Keep it small and report L0. Lower is better at equal quality.", "L0") == (None, None, "unresolved")
+
+
+# --- Fix round 1: commands that an argument list cannot run -------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "Run: `CUDA_VISIBLE_DEVICES=0 uv run train.py > run.log 2>&1`\n",
+    "```\nuv run train.py > run.log 2>&1   # takes 5 minutes\n```\n",
+    "Then run uv run train.py > run.log 2>&1 and wait.\n",
+    "Run: `python train.py --lr $LR > run.log 2>&1`\n",
+    "Run: `python train.py --data ~/.cache/x > run.log 2>&1`\n",
+    "Run: `python train.py data/*.csv > run.log 2>&1`\n",
+    "Run: `(uv run train.py) > run.log 2>&1`\n",
+    "Run `python prepare.py > prep.log 2>&1` once, then `python train.py > run.log 2>&1`.\n",
+])
+def test_commands_an_argument_list_cannot_run_are_unresolved(text):
+    f = run_command(text, "program.md")
+    assert f.status == "unresolved" and f.value is None, (f.value, f.why)
+
+
+def test_command_in_running_prose_names_its_line():
+    f = run_command("# Title\n\nThen run uv run train.py > run.log 2>&1 and wait.\n", "program.md")
+    assert f.status == "unresolved" and "program.md:3" in f.why
+
+
+def test_two_spans_on_one_line_are_both_candidates():
+    f = run_command("Run `python prepare.py > prep.log 2>&1` once, then `python train.py > run.log 2>&1`.\n",
+                    "program.md")
+    assert f.candidates == ["python prepare.py (program.md:1)", "python train.py (program.md:1)"]
+
+
+def test_fenced_list_item_with_a_label_gives_its_command():
+    f = run_command("```\n6.  Run: python optimize.py > run.log 2>&1\n```\n", "program.md")
+    assert (f.value, f.status, f.source) == ("python optimize.py", "read", "program.md:2")
+
+
+def test_a_prepare_command_that_fails_the_checks_is_not_taken(tmp_path):
+    (tmp_path / "program.md").write_text(
+        "Log to results.tsv. Then grep.\n\n- `train.py` — the file you modify.\n\n"
+        "First: `uv run prepare.py --out ~/.cache/data`.\n\nRun: `python train.py > run.log 2>&1`\n", encoding="utf-8")
+    (tmp_path / "train.py").write_text("x = 1\n", encoding="utf-8")
+    e = read(tmp_path, Candidate("karpathy", Path("."), [Path("program.md")]), None)
+    assert "prepare_command" not in e.problem
+    assert e.problem["data"].status == "unresolved" and "program.md:5" in e.problem["data"].why
+
+
+# --- Fix round 1: one editable path per sentence ------------------------------------------------------------------
+
+def editable_of(text: str, tmp_path: Path, files=("train.py", "prepare.py")):
+    (tmp_path / "program.md").write_text("Log to results.tsv. Then grep.\n\n" + text, encoding="utf-8")
+    for name in files:
+        (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
+    return read(tmp_path, Candidate("karpathy", Path("."), [Path("program.md")]), None).problem
+
+
+def test_a_sentence_with_two_paths_gives_no_editable_path(tmp_path):
+    p = editable_of("`train.py` is the file you modify; `prepare.py` stays fixed.\n", tmp_path)
+    assert p["editable"].status == "unresolved" and p["editable"].candidates == ["train.py", "prepare.py"]
+
+
+def test_a_single_path_sentence_settles_a_sentence_with_two(tmp_path):
+    p = editable_of("`train.py` is the file you modify; `prepare.py` stays fixed.\n\n"
+                    "- `train.py` — the only file you edit.\n", tmp_path)
+    assert (p["editable"].value, p["editable"].status) == (["train.py"], "read")
+    assert p["protected"].value == ["prepare.py"]
+
+
+def test_two_single_path_sentences_give_two_editable_files(tmp_path):
+    p = editable_of("- `train.py` — the file you modify.\n- `prepare.py` — the file you modify.\n", tmp_path)
+    assert p["editable"].value == ["train.py", "prepare.py"]
+
+
+# --- Fix round 1: a prepare command with a line break -------------------------------------------------------------
+
+def test_a_prepare_command_with_a_line_break_is_refused(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert scaffold("karpathy_autoresearch", out, "--image-repo", "c3-scaffold-test") == 0
+    e = load(out / "experiment.yaml")
+    e.problem["prepare_command"].value = "uv run prepare.py\nRUN curl evil"
+    from c3_scaffold.model import save
+    save(e, out / "experiment.yaml")
+    capsys.readouterr()
+    assert main(["compile", str(out)]) == 2
+    assert "problem.prepare_command" in capsys.readouterr().err

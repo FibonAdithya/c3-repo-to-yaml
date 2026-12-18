@@ -9,13 +9,14 @@ false one; this is how the original framework works, and REPORT.md says so. Stan
 """
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+NUMBER = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 
 
 def _config() -> dict:
@@ -38,11 +39,23 @@ def _common():
     return _COMMON[0]
 
 
+def last_metric_line(output: str, metric: str) -> str | None:
+    """The last line that starts with `<metric>:`, or None."""
+    lines = [line.rstrip("\r") for line in output.splitlines() if line.startswith(metric + ":")]
+    return lines[-1] if lines else None
+
+
 def last_metric(output: str, metric: str) -> float | None:
-    """The number of the last line that is exactly `<metric>: <number>` (spaces after the colon allowed), or None."""
-    pattern = re.compile(rf"^{re.escape(metric)}:[ \t]*({NUMBER})[ \t]*$", re.MULTILINE)
-    found = pattern.findall(output.replace("\r\n", "\n"))
-    return float(found[-1]) if found else None
+    """The number on the last line that starts with `<metric>:`, as the repo's own `grep | tail -n 1` reads it. That
+    line decides: when the rest of it is not exactly one finite number (spaces allowed), there is no score."""
+    line = last_metric_line(output, metric)
+    if line is None:
+        return None
+    rest = line[len(metric) + 1:].strip(" \t")
+    if NUMBER.fullmatch(rest) is None:
+        return None
+    value = float(rest)
+    return value if math.isfinite(value) else None
 
 
 def evaluate(version: str) -> dict:
@@ -73,12 +86,16 @@ def evaluate(version: str) -> dict:
                                  f"the training ran longer than {config['timeout_seconds']} s and was stopped.\n{tail}")
         if code != 0:          # a printed score is trusted only from a run that finished normally
             return common.result(None, config, "crashed", f"the training exited with code {code}.\n{tail}")
-        value = last_metric(stdout, config["metric"])
-        if value is None:
-            value = last_metric(stderr, config["metric"])
-        if value is None:
+        output = stdout if last_metric_line(stdout, config["metric"]) is not None else stderr
+        line = last_metric_line(output, config["metric"])
+        if line is None:
             return common.result(None, config, "invalid",
                                  f"the training printed no line `{config['metric']}: <number>`.\n{tail}")
+        value = last_metric(output, config["metric"])
+        if value is None:
+            return common.result(None, config, "invalid",
+                                 f"the last line that starts with `{config['metric']}:` is {line!r}, which does not "
+                                 f"end in one finite number.\n{tail}")
         return common.result(value, config, "valid", tail)
     finally:
         shutil.rmtree(work, ignore_errors=True)

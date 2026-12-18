@@ -8,6 +8,7 @@ import json
 import math
 import os
 import posixpath
+import re
 import shlex
 import shutil
 import stat
@@ -201,6 +202,9 @@ def _prepare_args(e: Experiment, project: bool) -> list[str] | None:
     prepare = e.problem.get("prepare_command")
     if prepare is None or prepare.status == "unresolved":
         return None
+    if re.search(r"[\r\n]", str(prepare.value)):
+        raise ExperimentError("problem.prepare_command holds a line break; it becomes one RUN line of the Dockerfile, "
+                              "so write it on one line.")
     return adapter_command(str(prepare.value), project=project)
 
 

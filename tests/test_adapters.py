@@ -636,6 +636,29 @@ def test_last_metric():
     assert last_metric("val_bpb: 1\nval_bpb: 2\nval_bpb: 3\n", "val_bpb") == 3.0
 
 
+def test_the_last_metric_line_decides():
+    last_metric = karpathy_entry().last_metric
+    assert last_metric("val_bpb: 2\nval_bpb: nan\n", "val_bpb") is None
+    assert last_metric("val_bpb: 2\nval_bpb: 1.5 (best)\n", "val_bpb") is None
+    assert last_metric("val_bpb: 2\nother: 1\n", "val_bpb") == 2.0
+    assert last_metric("val_bpb: 2\nval_bpb:\n", "val_bpb") is None
+    assert last_metric("val_bpb: 2\nval_bpb: 1e999\n", "val_bpb") is None
+
+
+def test_a_long_run_of_digits_is_read_quickly():
+    last_metric = karpathy_entry().last_metric
+    started = time.monotonic()
+    assert last_metric("val_bpb: " + "1" * 50_000 + "x\n", "val_bpb") is None
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_last_metric_line_that_is_not_a_number_is_invalid_and_shown(tmp_path):
+    judge = make_karpathy_judge(tmp_path, "")
+    out = entry(judge).evaluate(make_version(tmp_path, {"train.py": "print('val_bpb: 2')\nprint('val_bpb: nan')\n"}))
+    assert out["status"] == "invalid" and out["objectives"] is None
+    assert "val_bpb: nan" in out["feedback"]
+
+
 def test_karpathy_scores_the_submitted_file_lower_is_negated(tmp_path):
     judge = make_karpathy_judge(tmp_path, "print('val_bpb: 9')\n")
     version = make_version(tmp_path, {"train.py": "print('---')\nprint('val_bpb:          0.997900')\n",
