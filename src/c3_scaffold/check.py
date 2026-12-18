@@ -49,11 +49,11 @@ class Ran:
     missing: bool = False       # the program is not on the PATH
 
 
-def run_command(command: list[str], seconds: int, cwd: Path | None = None) -> Ran:
+def run_command(command: list[str], seconds: int, cwd: Path | None = None, env: dict[str, str] | None = None) -> Ran:
     """Run `command` with no input and return its exit code and output. After `seconds` it is killed and reported as
-    timed out."""
+    timed out. `env`, when given, replaces the environment."""
     try:
-        proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return Ran(None, "", "", missing=True)

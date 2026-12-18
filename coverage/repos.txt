@@ -1,0 +1,70 @@
+# The repos that `c3-scaffold coverage` reads: `<url or path> <commit> [task] [# group]`.
+# The official examples of OpenEvolve and CORAL are read whole. The other entries come from coverage/samples/,
+# with the folder of the sample's program.md or evaluator.py as the task. We pinned each commit with
+# `git ls-remote <url> HEAD` on 2026-12-18; a repo that no longer exists would have `-` as its commit.
+
+https://github.com/algorithmicsuperintelligence/openevolve 3bbae63ca87276e072eef475fbd13a38d9cc3ae0 # official openevolve
+https://github.com/Human-Agent-Society/CORAL 0123dfb939b35228cf2c1fde224cd0561e727408 # official coral
+
+https://github.com/karpathy/autoresearch 228791fb499afffb54b46200aca536f79142f117 . # third-party karpathy
+https://github.com/miolini/autoresearch-macos 537c6e6d0ecf7d28f9d70ce20bb05d8c7ed9cfce . # third-party karpathy
+https://github.com/jsegov/autoresearch-win-rtx a4123c6e5c6287f90be04026642ba20b94e424df . # third-party karpathy
+https://github.com/mutable-state-inc/autoresearch-at-home d195e2fea7cf2511bb2400634442885b6cb47939 . # third-party karpathy
+https://github.com/mishig25/hf-autoresearch 864f3542eff0b2637f784150c7acc7061cd185e8 . # third-party karpathy
+https://github.com/kousun12/darwin-derby 07439b20265afcb5e4da360d69b78d3ef38102e5 . # third-party karpathy
+https://github.com/elementalcollision/autoresearch 2ab680b86d4d5cdc659fea774672eedbe989d9fc . # third-party karpathy
+https://github.com/artificialguybr/autoresearch-agents 0c0e90455accfdc59441dd0a109fba9b46fa3f21 . # third-party karpathy
+https://github.com/trevin-creator/autoresearch-mlx 766a25ff22afa799efd8d0aa450a4348e4749df2 . # third-party karpathy
+https://github.com/alif-munim/autosae 4b2a5f0ae384129f6dde7aaf76236767c6380729 . # third-party karpathy
+https://github.com/augchan42/king-wen-agi-framework 0a038cb81a2334d76daa7f8e29da372918a19f21 experiment # third-party karpathy
+https://github.com/csinva/agentic-imodels aad2a036c10f8afaa6f161f58c69b521c9dc5f19 evolve # third-party karpathy
+https://github.com/ethanhe42/nanoRL 9d41a817eb483878aa4aafd152043e72198ca5e8 . # third-party karpathy
+https://github.com/GuillaumeErhard/autoresearch-cifar10 39a76c7c9342ff1cc0890dfe99725ef2852e5438 . # third-party karpathy
+https://github.com/Hamza-Mos/praxlab d691c03857b672fd68a693b10fa8b998f4295ad3 pretrain # third-party karpathy
+https://github.com/haozhu233/flashscenic e78d19b00e6d1b3297bd1587a61d426742615d89 . # third-party karpathy
+https://github.com/hwchase17/autoresearch-agents 552fd6a1bd607f6645cd4baba0a98858d62e8815 . # third-party karpathy
+https://github.com/jellyheadandrew/autoresearch-robotics ff30cc481af9343b9c96f448b5ed72b75bfcd562 . # third-party karpathy
+https://github.com/joshuaisaact/auto-claude 319fd8db83daebab1bb79e093c22f198c673f541 examples/lru-cache # third-party karpathy
+https://github.com/Jud/kokoro-coreml 3853a83381d2fc62fa01b33fc86ce1c79f284082 research # third-party karpathy
+https://github.com/kannaka-labs/kannaka-memory 1318a5a86372159bd80850b53cec83341ee26b05 research # third-party karpathy
+https://github.com/lee101/stock-prediction 9a385000fdd126ec5373d339f89ad172ea025e74 src/autoresearch_binance # third-party karpathy
+https://github.com/lfiaschi/bayesian-autoresearcher e55dfd5200bae4bbc152eed5914ea16f52c3d6a0 . # third-party karpathy
+https://github.com/marketcalls/emacrossover-autoresearch 36dde14b7de61138066b6701c5339c7cfdc2ccda . # third-party karpathy
+https://github.com/meridian-online/finetype 7e4eb8e326188ff9b7409f15e3841b5fd77f6427 research # third-party karpathy
+https://github.com/MisreadableMind/autoresearch-memory b015344242bf691ea5aa21880712ae79a5a79059 . # third-party karpathy
+https://github.com/nikogamulin/enf-autoresearch 1330edfe2b20b6590c6afb88e7fc2fb719ae333a . # third-party karpathy
+https://github.com/ottogin/auto-log-research 85c69e659d1a58105a7d6894056c2a5e75dbdeb7 . # third-party karpathy
+https://github.com/paraschopra/autoresearch-sample-efficiency-macos 0fdac1013f51070a944e5f5c46dc13a759ecfe2e . # third-party karpathy
+https://github.com/pmocz/gs_autoresearch 2de1fd0e002eee263f434a3b754739399dbf9392 . # third-party karpathy
+https://github.com/r33drichards/laya-vision 9e1e2419d855ad3e1a2af4d4bd1ef6be5418842c autoresearch # third-party karpathy
+https://github.com/RittikaJ/autoresearch-experiments 0c6cfc1f58309ed3cbd47db1ae708ac28953ef48 xml-generator # third-party karpathy
+https://github.com/Rkcr7/autoresearch-sudoku 6572d08a00a1fb6938b0cc493d22772f8f903fed src # third-party karpathy
+https://github.com/rungalileo/autoresearch-for-agents c0789309602eb66b2f5a12b120640f91cf8c4918 . # third-party karpathy
+https://github.com/shivam2003-dev/cv-road-lane 1e0585cc4c65d11df558f2ab541b60e7f4983822 . # third-party karpathy
+https://github.com/tonitangpotato/autoresearch-engram 024f75ad434d32ed527e8bd2606b9fc06b9bf97f . # third-party karpathy
+https://github.com/Tuesdayyy/autoresearch-yolo 48fde7b01defb554e73c30403237262576f10b3d . # third-party karpathy
+https://github.com/umi008/autoresearch-trading 83223acba8df2fb7f9f89b8003e69d4d07412b00 . # third-party karpathy
+https://github.com/vivekvkashyap/autoresearch-rl e65002c3a7436ce4169246bbe3901fe3a1aa77e6 . # third-party karpathy
+https://github.com/xucao-42/bilateral_normal_integration 93ad6d5b2fdc4d1eeafaaa4c4ae1251a039ec216 . # third-party karpathy
+
+https://github.com/Qile-J/SwarmEvolve ca41382e417e7de08c16ad81a3c51326ff9346f0 baselines # third-party openevolve
+https://github.com/tttboy123/jlens-evolve d9b6f3e15102b545e6e1d935a011b56820535cb5 engine # third-party openevolve
+https://github.com/airbus/scikit-decide 40f392cb665eda159f9e4afc37428dba7eddb6b9 examples/openevolve/maze/maze-hub/proxy # third-party openevolve
+https://github.com/UCB-ADRS/ADRS 2139fd86c0be3fb41c75768033fa8af5e4872c1a openevolve # third-party openevolve
+https://github.com/Einsia/Frontier-Engineering bafa7d53162a3b1f128fec396bbde22fe972bf24 frontier_eval/tasks/smoke # third-party openevolve
+https://github.com/Human-Agent-Society/CORAL 0123dfb939b35228cf2c1fde224cd0561e727408 examples/frontier_eng/Robotics/PIDTuning/seed/frontier_eval # third-party openevolve
+https://github.com/nedn/clippy 83d5e6a1cfe3bf4296b1131e6607d04ce05720a0 . # third-party openevolve
+https://github.com/eth-easl/cloud-comp-arch-project f8bd71144184e851aaf69c6e0d69b5e132f207a7 openevolve # third-party openevolve
+https://github.com/Vezarachan/GeoEvolve d4b4ad49055204de5df2e411dcaede3aa128590a examples/kriging # third-party openevolve
+https://github.com/FrontierCS/Frontier-CS 61bfa6dd95caeca4bbafbd1dd4afd0966245f390 research/problems/cant_be_late/common # third-party openevolve
+https://github.com/microsoft/argos ed363f516abe7967f45e4ce8b288a3faaf6369ab baseline/openevolve # third-party openevolve
+https://github.com/ypwang61/ThetaEvolve 7c12898f5d7627af403e3aca643af76199fb5c20 openevolve_adapted/openevolve # third-party openevolve
+https://github.com/SPIN-UMass/ccs26-circumvolve fd6a2e42277c17a136439d5dcd32da2102172108 openevolve/openevolve # third-party openevolve
+https://github.com/tsinghua-fib-lab/AutoSOTA 5c87ed8a752889d9a406c27e6cffb0320508a591 ICML-2026/paper-2356-LLM4Branch/best_code/openevolve # third-party openevolve
+https://github.com/Imbernoulli/MLS-Bench b873944969c53b01e4ee6e843c77767b8c702485 src/openevolve # third-party openevolve
+https://github.com/mert-cemri/autoevolve d4b77d811740cbfb6a3d536aa323458f56cfe81b openevolve # third-party openevolve
+https://github.com/PerArneng/karpekarevolve 0f6c4473530331333b5a492c312e454822e7ced8 evolution # third-party openevolve
+https://github.com/ucb-bar/mlirAgent 9d777a09f595ed0fed7957cac2117e7e4524fb16 src/mlirAgent/evolve # third-party openevolve
+https://github.com/mit-nms/Engram 52958581db264b8d53cfe3cd18c93c059878b0dc SystemBench/vidur/openevolve_files # third-party openevolve
+https://github.com/randyharsuko/GAIA-pub ad05ddf50749d71a5228f8b8c7e9440a38240fbd experiments/E3 # third-party openevolve
+https://github.com/RSI-top/rsi-top-wrapper 64ce40cc6c116e2d08281c811d818281ba0b55a6 integrations/openevolve-takehome # third-party openevolve

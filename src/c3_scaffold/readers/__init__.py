@@ -7,6 +7,7 @@ import ast
 import os
 import posixpath
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,7 +50,9 @@ def parse_python(path: Path) -> tuple[ast.Module | None, str]:
     if text is None:
         return None, why
     try:
-        return ast.parse(text, filename=str(path)), ""
+        with warnings.catch_warnings():       # an invalid escape in the repo's code is the repo's, not ours to print
+            warnings.simplefilter("ignore", SyntaxWarning)
+            return ast.parse(text, filename=str(path)), ""
     except (SyntaxError, ValueError) as err:
         line = f" at line {err.lineno}" if isinstance(err, SyntaxError) and err.lineno is not None else ""
         return None, f"{Path(path).name} does not parse as Python{line}: {getattr(err, 'msg', err)}"

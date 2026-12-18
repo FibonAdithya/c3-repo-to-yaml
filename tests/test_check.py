@@ -103,6 +103,12 @@ def test_run_command_reports_a_missing_program(monkeypatch):
     assert ran.missing and ran.code is None and not ran.timed_out
 
 
+def test_run_command_passes_the_environment():
+    import os
+    ran = run_command(["sh", "-c", "echo $C3_SCAFFOLD_X"], seconds=30, env={**os.environ, "C3_SCAFFOLD_X": "given"})
+    assert (ran.code, ran.stdout) == (0, "given\n")
+
+
 def test_run_command_returns_the_exit_code_and_output():
     ran = run_command(["sh", "-c", "echo out; echo err >&2; exit 3"], seconds=30)
     assert (ran.code, ran.stdout, ran.stderr, ran.timed_out, ran.missing) == (3, "out\n", "err\n", False, False)

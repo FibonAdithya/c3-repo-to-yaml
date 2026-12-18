@@ -1,10 +1,12 @@
 """The command line. Exit codes: 0 every field is settled, 3 written but not ready, 2 nothing written.
 `check` exits 0 for every "ready..." verdict, 1 for "not ready" and 2 when the folder is not a swarm folder.
+`coverage` exits 0 when it prints the table and 2 when it cannot read the list or the records.
 
 `c3-scaffold <repo> [options]` scaffolds a repo; `c3-scaffold <command> ...` runs one of COMMANDS. To add a command,
 write its function and add one entry to COMMANDS.
 """
 import argparse
+import json
 import math
 import os
 import re
@@ -15,7 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from c3_scaffold import report
+from c3_scaffold import coverage, report
 from c3_scaffold.check import check, format_steps
 from c3_scaffold.blocks import is_count
 from c3_scaffold.model import Experiment, ExperimentError, Field
@@ -165,6 +167,30 @@ def check_command(args: argparse.Namespace) -> int:
     return 0 if verdict.startswith("ready") else 1
 
 
+def coverage_command(args: argparse.Namespace) -> int:
+    if (args.list is None) == (args.from_records is None):
+        raise ExperimentError("coverage takes either a list file or --from-records, and not both.")
+    if args.from_records is not None:
+        try:
+            rows = json.loads(Path(args.from_records).read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as err:
+            raise ExperimentError(f"{args.from_records} is not a JSON file of records: {err}") from None
+    else:
+        rows = coverage.run(Path(args.list), Path(args.cache) if args.cache else coverage.default_cache())
+        if args.records is not None:
+            Path(args.records).write_text(coverage.records_json(rows), encoding="utf-8")
+    print(coverage.table(rows), end="")
+    return 0
+
+
+def _coverage_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("list", nargs="?", help="a file with one `<url or path> <commit> [task] [# group]` per line")
+    p.add_argument("--cache", help="the folder that keeps fetched repos (default: $XDG_CACHE_HOME/c3-scaffold/coverage, "
+                                   "else ~/.cache/c3-scaffold/coverage)")
+    p.add_argument("--records", help="also write every record as JSON to this file")
+    p.add_argument("--from-records", help="print the table from a JSON file written by --records, without fetching")
+
+
 def _check_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("folder", help="a folder written by c3-scaffold")
     p.add_argument("--local", action="store_true",
@@ -178,6 +204,8 @@ COMMANDS: dict[str, tuple[str, Callable[[argparse.Namespace], int], Callable[[ar
     "check": ("decide whether a swarm folder is ready: c3's dry run, the hardware, the image, and the starter's score "
               "under the generated evaluator against the repo's own (runs repo code, in Docker only)",
               check_command, _check_arguments),
+    "coverage": ("run detect and read over the repos of a list, and print how many fields each status has (never "
+                 "runs repo code)", coverage_command, _coverage_arguments),
 }
 
 

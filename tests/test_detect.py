@@ -111,3 +111,14 @@ def test_read_text_reports_missing_and_non_utf8(tmp_path):
     assert text is None and "not UTF-8" in why
     text, why = read_text(tmp_path / "missing.txt")
     assert text is None and "cannot read" in why
+
+
+def test_parsing_repo_code_prints_no_syntax_warning(tmp_path):
+    # Python warns about an invalid escape sequence while it parses; a repo's code is data, so its warnings are not ours.
+    import warnings
+    from c3_scaffold.readers import parse_python
+    (tmp_path / "train.py").write_text('PATTERN = "\\d+ \\ "\n', encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        tree, why = parse_python(tmp_path / "train.py")
+    assert tree is not None and why == ""
