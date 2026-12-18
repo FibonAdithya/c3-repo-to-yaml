@@ -37,3 +37,25 @@ rules) and `pyproject.toml` where there is one. `uv.lock` is left out everywhere
 | `alif-munim_autosae` | https://github.com/alif-munim/autosae | `4b2a5f0ae384129f6dde7aaf76236767c6380729` | `program.md`, `train_sae.py`, `prepare_sae.py`, `pyproject.toml` |
 | `ethanhe42_nanoRL` | https://github.com/ethanhe42/nanoRL | `9d41a817eb483878aa4aafd152043e72198ca5e8` | `program.md`, `gsm8k_grpo.py`, `gsm8k_grpo_autoresearch.py`, `pyproject.toml` |
 | `Rkcr7_autoresearch-sudoku` | https://github.com/Rkcr7/autoresearch-sudoku | `6572d08a00a1fb6938b0cc493d22772f8f903fed` | `src/program.md`, `src/solver.rs` |
+
+## coral
+
+- Repo: https://github.com/Human-Agent-Society/CORAL
+- Commit: `0123dfb939b35228cf2c1fde224cd0561e727408`
+- The folder `coral/` stands for the repo root, so that `workspace.repo_path: ./examples/circle_packing/seed` resolves
+  from it. Binary files (`examples/mnist/seed/data/*.npz`, `examples/mnist/taskdata/answers/test_labels.npz`) are left
+  out; the tests that need them write small binary stand-ins into a copy under `tmp_path`.
+- Copied paths:
+  - `examples/circle_packing/task.yaml`
+  - `examples/circle_packing/litellm_config.yaml`
+  - `examples/circle_packing/grader/pyproject.toml`
+  - `examples/circle_packing/grader/src/circle_packing_grader/__init__.py`
+  - `examples/circle_packing/grader/src/circle_packing_grader/grader.py`
+  - `examples/circle_packing/seed/initial_program.py`
+  - `examples/circle_packing/seed/opencode.json`
+  - `examples/mnist/task.yaml`
+  - `examples/mnist/task_codex.yaml`
+  - `examples/mnist/grader/pyproject.toml`
+  - `examples/mnist/grader/src/mnist_grader/__init__.py`
+  - `examples/mnist/grader/src/mnist_grader/grader.py`
+  - `examples/mnist/seed/solution.py`

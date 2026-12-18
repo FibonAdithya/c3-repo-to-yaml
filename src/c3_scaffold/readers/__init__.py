@@ -112,6 +112,67 @@ def unresolved(why: str, candidates: list[str] | None = None) -> Field:
     return Field(None, "unresolved", "", why, list(candidates or []))
 
 
+class YamlDoc:
+    """One YAML config of a task (an OpenEvolve config, a CORAL task.yaml): values by dotted name, the line of each
+    key, and which keys we used."""
+
+    def __init__(self, root: Path, task_dir: Path, config: Path | None):
+        self.doc: dict = {}
+        self.lines: dict[str, int] = {}
+        self.error = ""
+        self.shown = ""
+        self.used: set[str] = set()
+        if config is None:
+            return
+        self.shown = rel(task_dir / config, root)
+        doc, lines, why = load_yaml(task_dir / config)
+        if why:
+            self.error = f"cannot read the config {self.shown}: {why}"
+        elif not isinstance(doc, dict):
+            self.error = f"the config {self.shown} does not hold a mapping at the top level"
+        else:
+            self.doc, self.lines = doc, lines
+
+    def get(self, dotted: str) -> Any:
+        """The value at a dotted name, or MISSING. Marks the name as used."""
+        node: Any = self.doc
+        for part in dotted.split("."):
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+                node = node[int(part)]
+            else:
+                return MISSING
+        self.used.add(dotted)
+        return node
+
+    def source(self, dotted: str) -> str:
+        return f"{self.shown}:{self.lines.get(dotted, 1)}"
+
+    def leaves(self) -> list[tuple[str, Any]]:
+        """Every leaf by dotted name. Lists are leaves unless every item is a mapping."""
+        out: list[tuple[str, Any]] = []
+
+        def walk(value: Any, name: str) -> None:
+            if isinstance(value, dict) and value:
+                for k, v in value.items():
+                    walk(v, f"{name}.{k}" if name else str(k))
+            elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+                for i, v in enumerate(value):
+                    walk(v, f"{name}.{i}")
+            else:
+                out.append((name, value))
+
+        walk(self.doc, "")
+        return out
+
+    def unused(self) -> list[tuple[str, Any]]:
+        def covered(name: str) -> bool:
+            parts = name.split(".")
+            return any(".".join(parts[:n]) in self.used for n in range(1, len(parts) + 1))
+        return [(name, value) for name, value in self.leaves() if not covered(name)]
+
+
 # --- Naming and provenance -----------------------------------------------------------------------------------------
 
 def experiment_name(root: Path, task: Path) -> str:
@@ -265,6 +326,4 @@ def read(root: Path, c: Candidate, config: Path | None) -> Experiment:
     from c3_scaffold.frameworks import FRAMEWORKS     # imported here: the framework modules import this package
     if c.framework in FRAMEWORKS:
         return FRAMEWORKS[c.framework].read(root, c, config)
-    if c.framework == "coral":
-        raise ExperimentError(f"the {c.framework} reader is not built yet.")
     raise ExperimentError(f"unknown framework {c.framework!r}.")

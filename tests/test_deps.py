@@ -1,3 +1,4 @@
+import re
 import shlex
 from pathlib import Path
 
@@ -83,9 +84,21 @@ def test_dockerfile_quotes_each_requirement():
     assert shlex.split(run[4:]) == ["pip", "install", "--no-cache-dir", "numpy>=1.22", "scipy"]
 
 
-def test_dockerfile_option_of_a_later_task_is_not_built():
-    with pytest.raises(NotImplementedError):
-        dockerfile(["scipy"], coral=True)
+def test_dockerfile_for_coral_installs_coral_from_git_then_the_grader_without_its_dependencies():
+    text = dockerfile(["numpy", "scipy"], coral=True, files=["grader"])
+    lines = text.splitlines()
+    assert lines[0] == "FROM python:3.12-slim-bookworm"
+    coral = lines.index("RUN pip install --no-cache-dir git+https://github.com/Human-Agent-Society/CORAL@"
+                        "0123dfb939b35228cf2c1fde224cd0561e727408")
+    deps = lines.index("RUN pip install --no-cache-dir numpy scipy")
+    copy = lines.index('COPY ["grader", "/opt/grader"]')
+    grader = lines.index("RUN pip install --no-cache-dir --no-deps /opt/grader")
+    assert coral < deps < copy < grader
+    # CORAL's graders run programs with `uv run` when uv is on the PATH, so the image must have none
+    assert "RUN ! command -v uv" in lines and grader < lines.index("RUN ! command -v uv")
+    assert not [line for line in lines if "pip install" in line and re.search(r"\buv\b", line)]
+    without = dockerfile([], coral=True)
+    assert "git+https://github.com/Human-Agent-Society/CORAL@" in without and "/opt/grader" not in without
 
 
 def test_dockerfile_for_a_project_syncs_then_prepares_with_home_set():

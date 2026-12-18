@@ -11,16 +11,16 @@ PACKAGE = Path(c3_scaffold.__file__).parent
 
 
 def test_registry_names():
-    assert sorted(FRAMEWORKS) == ["karpathy", "openevolve"]
+    assert sorted(FRAMEWORKS) == ["coral", "karpathy", "openevolve"]
     for key, framework in FRAMEWORKS.items():
         assert framework.name == key
 
 
 def test_unknown_framework_is_one_line():
     with pytest.raises(ExperimentError) as err:
-        get("coral")
+        get("made-up-framework")
     message = str(err.value)
-    assert "coral" in message and "\n" not in message
+    assert "made-up-framework" in message and "\n" not in message
 
 
 def test_no_framework_name_outside_its_module():

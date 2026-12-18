@@ -9,8 +9,9 @@ from c3_scaffold.blocks import is_count, row
 from c3_scaffold.compiler import default_settings
 from c3_scaffold.deps import python_dependencies
 from c3_scaffold.model import Experiment, ExperimentError, Field
-from c3_scaffold.readers import (MISSING, Candidate, experiment_name, experiment_source, field, load_yaml,
-                                 parse_python, read_text, rel, submit_path, unresolved)
+from c3_scaffold.readers import (MISSING, Candidate, experiment_name, experiment_source, field, parse_python,
+                                 read_text, rel, submit_path, unresolved)
+from c3_scaffold.readers import YamlDoc as _Config
 
 # OpenEvolve's dataclass defaults in openevolve/config.py at 3bbae63ca87276e072eef475fbd13a38d9cc3ae0.
 OE_DEFAULTS = {
@@ -29,66 +30,6 @@ def _is_number(v: Any) -> bool:
 
 def _is_whole(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= 0
-
-
-class _Config:
-    """One OpenEvolve config: values by dotted name, the line of each key, and which keys we used."""
-
-    def __init__(self, root: Path, task_dir: Path, config: Path | None):
-        self.doc: dict = {}
-        self.lines: dict[str, int] = {}
-        self.error = ""
-        self.shown = ""
-        self.used: set[str] = set()
-        if config is None:
-            return
-        self.shown = rel(task_dir / config, root)
-        doc, lines, why = load_yaml(task_dir / config)
-        if why:
-            self.error = f"cannot read the config {self.shown}: {why}"
-        elif not isinstance(doc, dict):
-            self.error = f"the config {self.shown} does not hold a mapping at the top level"
-        else:
-            self.doc, self.lines = doc, lines
-
-    def get(self, dotted: str) -> Any:
-        """The value at a dotted name, or MISSING. Marks the name as used."""
-        node: Any = self.doc
-        for part in dotted.split("."):
-            if isinstance(node, dict) and part in node:
-                node = node[part]
-            elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
-                node = node[int(part)]
-            else:
-                return MISSING
-        self.used.add(dotted)
-        return node
-
-    def source(self, dotted: str) -> str:
-        return f"{self.shown}:{self.lines.get(dotted, 1)}"
-
-    def leaves(self) -> list[tuple[str, Any]]:
-        """Every leaf by dotted name. Lists are leaves unless every item is a mapping."""
-        out: list[tuple[str, Any]] = []
-
-        def walk(value: Any, name: str) -> None:
-            if isinstance(value, dict) and value:
-                for k, v in value.items():
-                    walk(v, f"{name}.{k}" if name else str(k))
-            elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
-                for i, v in enumerate(value):
-                    walk(v, f"{name}.{i}")
-            else:
-                out.append((name, value))
-
-        walk(self.doc, "")
-        return out
-
-    def unused(self) -> list[tuple[str, Any]]:
-        def covered(name: str) -> bool:
-            parts = name.split(".")
-            return any(".".join(parts[:n]) in self.used for n in range(1, len(parts) + 1))
-        return [(name, value) for name, value in self.leaves() if not covered(name)]
 
 
 def _value(cfg: _Config, key: str, valid: Callable[[Any], bool], expected: str, default: Any = MISSING) -> Field:

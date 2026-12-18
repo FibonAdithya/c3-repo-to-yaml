@@ -733,3 +733,150 @@ def test_karpathy_timeout_gives_timeout(tmp_path):
     out = entry(judge).evaluate(version)
     assert out["status"] == "timeout" and out["objectives"] is None
     assert time.monotonic() - started < 30
+
+
+# --- The CORAL adapter ----------------------------------------------------------------------------------------------
+# CORAL is not installed here, so the wrapper child gets a stand-in `coral` package from the test's folder through
+# PYTHONPATH. It offers exactly the names the adapter's child imports (coral.config.GraderConfig,
+# coral.grader.task_grader.TaskGrader, coral.types.Task) and nothing else, so a wrong import in the adapter fails.
+
+STUB_CORAL = {
+    "coral/__init__.py": "",
+    "coral/config.py": (
+        "from dataclasses import dataclass, field\n"
+        "@dataclass\n"
+        "class GraderConfig:\n"
+        "    entrypoint: str = ''\n"
+        "    setup: list = field(default_factory=list)\n"
+        "    timeout: int = 300\n"
+        "    args: dict = field(default_factory=dict)\n"
+        "    private: list = field(default_factory=list)\n"
+        "    direction: str = 'maximize'\n"),
+    "coral/types.py": (
+        "from dataclasses import dataclass, field\n"
+        "@dataclass\n"
+        "class Task:\n"
+        "    id: str\n"
+        "    name: str\n"
+        "    description: str\n"
+        "    metadata: dict = field(default_factory=dict)\n"
+        "@dataclass\n"
+        "class ScoreBundle:\n"
+        "    scores: dict\n"
+        "    aggregated: object = None\n"
+        "    feedback: object = None\n"),
+    "coral/grader/__init__.py": "",
+    "coral/grader/task_grader.py": (
+        "from coral.types import ScoreBundle\n"
+        "class TaskGrader:\n"
+        "    def __init__(self, config):\n"
+        "        self.config = config\n"
+        "        self.tasks = []\n"
+        "    @property\n"
+        "    def args(self):\n"
+        "        return self.config.args\n"
+        "    async def grade(self, codebase_path, tasks, **kwargs):\n"
+        "        self.codebase_path = codebase_path\n"
+        "        self.tasks = tasks\n"
+        "        result = self.evaluate()\n"
+        "        return result if isinstance(result, ScoreBundle) else ScoreBundle({}, float(result))\n"),
+}
+# The task's grader: reads VALUE from the submitted file that args name, and a number from the private folder.
+CORAL_GRADER = (
+    "import os\n"
+    "from coral.grader.task_grader import TaskGrader\n"
+    "from coral.types import ScoreBundle\n"
+    "class Grader(TaskGrader):\n"
+    "    def evaluate(self):\n"
+    "        scope = {}\n"
+    "        exec(open(os.path.join(self.codebase_path, self.args['program_file'])).read(), scope)\n"
+    "        bonus = float(open(os.path.join(self.private_dir, 'answers', 'bonus.txt')).read())\n"
+    "        if scope['VALUE'] is None:\n"
+    "            return ScoreBundle({}, None, 'no value')\n"
+    "        assert self.tasks[0].name == 'demo' and self.config.timeout == 30, (self.tasks, self.config)\n"
+    "        return ScoreBundle({}, scope['VALUE'] + bonus, 'graded ' + self.tasks[0].id)\n"
+)
+
+
+def make_coral_judge(base: Path, monkeypatch, *, direction: str = "higher", grader: str = CORAL_GRADER,
+                     timeout: int = 30) -> Path:
+    stub = base / "stub"
+    for name, text in {**STUB_CORAL, "demo_grader.py": grader}.items():
+        (stub / name).parent.mkdir(parents=True, exist_ok=True)
+        (stub / name).write_text(text, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(stub))
+    judge = base / "judge"
+    (judge / "original" / "repo").mkdir(parents=True)
+    (judge / "private" / "answers").mkdir(parents=True)
+    shutil.copy(ADAPTERS / "common.py", judge / "common.py")
+    shutil.copy(ADAPTERS / "coral_entry.py", judge / "entry.py")
+    (judge / "original" / "repo" / "program.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (judge / "original" / "repo" / "helper.txt").write_text("kept\n", encoding="utf-8")
+    (judge / "private" / "answers" / "bonus.txt").write_text("0.5\n", encoding="utf-8")
+    config = {"metric": "score", "direction": direction, "editable": ["repo"], "timeout_seconds": timeout,
+              "grader": {"entrypoint": "demo_grader:Grader", "timeout": 30, "args": {"program_file": "program.py"},
+                         "private": ["answers"], "direction": "maximize" if direction == "higher" else "minimize"},
+              "task": {"id": "demo", "name": "demo", "description": "Do it."}}
+    (judge / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    return judge
+
+
+def test_coral_scores_the_submitted_repo_with_the_private_folder(tmp_path, monkeypatch):
+    judge = make_coral_judge(tmp_path, monkeypatch)
+    out = entry(judge).evaluate(make_version(tmp_path, {"repo/program.py": "VALUE = 2\n"}))
+    assert out["status"] == "valid" and out["objectives"] == {"score": 2.5}, out
+    assert "graded demo" in out["feedback"]
+
+
+def test_coral_minimize_is_negated(tmp_path, monkeypatch):
+    judge = make_coral_judge(tmp_path, monkeypatch, direction="lower")
+    out = entry(judge).evaluate(make_version(tmp_path, {"repo/program.py": "VALUE = 2\n"}))
+    assert out["objectives"] == {"neg_score": -2.5}, out
+
+
+def test_none_score_has_no_objectives(tmp_path, monkeypatch):
+    judge = make_coral_judge(tmp_path, monkeypatch)
+    out = entry(judge).evaluate(make_version(tmp_path, {"repo/program.py": "VALUE = None\n"}))
+    assert out["objectives"] is None and out["status"] == "invalid", out
+    assert "no value" in out["feedback"]
+
+
+def test_coral_grader_exception_and_bad_exit_are_crashed(tmp_path, monkeypatch):
+    judge = make_coral_judge(tmp_path / "a", monkeypatch)
+    out = entry(judge).evaluate(make_version(tmp_path / "a", {"repo/program.py": "VALUE = 'text'\n"}))
+    assert out["status"] == "crashed" and out["objectives"] is None, out
+    assert "TypeError" in out["feedback"]
+    exits = CORAL_GRADER.replace("        scope = {}\n", "        os._exit(3)\n")
+    judge = make_coral_judge(tmp_path / "b", monkeypatch, grader=exits)
+    out = entry(judge).evaluate(make_version(tmp_path / "b", {"repo/program.py": "VALUE = 2\n"}))
+    assert out["status"] == "crashed" and out["objectives"] is None and "code 3" in out["feedback"], out
+
+
+def test_coral_submission_without_repo_is_rejected(tmp_path, monkeypatch):
+    judge = make_coral_judge(tmp_path, monkeypatch)
+    out = entry(judge).evaluate(make_version(tmp_path, {"program.py": "VALUE = 2\n"}))
+    assert out["status"] == "rejected" and out["objectives"] is None
+
+
+def test_coral_adapter_imports_only_the_standard_library_in_the_parent():
+    source = (ADAPTERS / "coral_entry.py").read_text()
+    parent = source.split("# --- The child")[0]
+    assert not re.search(r"^\s*(?:import|from)\s+(?:coral|c3_scaffold)", parent, re.M)
+
+
+def test_coral_normal_exit_asks_to_kill_only_the_childs_group(tmp_path, monkeypatch, sent_signals):
+    judge = make_coral_judge(tmp_path, monkeypatch)
+    out = entry(judge).evaluate(make_version(tmp_path, {"repo/program.py": "VALUE = 2\n"}))
+    assert out["objectives"] == {"score": 2.5}
+    if sent_signals.active:
+        assert_safe_group_kills(sent_signals, os.getpgrp())
+
+
+@pytest.mark.signals
+def test_coral_timeout_gives_timeout(tmp_path, monkeypatch):
+    slow = CORAL_GRADER.replace("        scope = {}\n", "        import time\n        time.sleep(60)\n")
+    judge = make_coral_judge(tmp_path, monkeypatch, grader=slow, timeout=2)
+    started = time.monotonic()
+    out = entry(judge).evaluate(make_version(tmp_path, {"repo/program.py": "VALUE = 2\n"}))
+    assert out["status"] == "timeout" and out["objectives"] is None
+    assert time.monotonic() - started < 30

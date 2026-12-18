@@ -117,7 +117,7 @@ def render(e: Experiment, left_out: list[str], out: Path, *, files_in: Path | No
     if left_out:
         lines += ["## Files left out", "", *(f"- {entry}" for entry in left_out), ""]
     kind = frameworks.FRAMEWORKS.get(e.framework)
-    gaps = kind.report_notes(e) if kind is not None else []
+    gaps = list(kind.report_notes(e)) if kind is not None else []      # a copy: PRIVATE_GAP is appended
     private = e.problem.get("private")
     if private is not None and private.status != "unresolved" and private.value:
         gaps.append(PRIVATE_GAP)

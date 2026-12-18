@@ -561,3 +561,45 @@ def test_small_karpathy_repo_end_to_end(tmp_path, capsys):
     verdict = printed.strip().splitlines()[-1].removeprefix("verdict: ")
     assert verdict == "ready, image not pushed"
     assert re.search(r"^score +ok +match: repo's evaluator 0.375, 0.375; generated 0.375", printed, re.M), printed
+
+
+# --- CORAL ----------------------------------------------------------------------------------------------------------
+
+CORAL = Path(__file__).parent / "fixtures" / "repos" / "coral"
+CORAL_ARGS = [str(CORAL), "--task", "examples/circle_packing"]
+
+
+def test_coral_repo_run_is_corals_own_subprocess_grader(monkeypatch, tmp_path):
+    from c3_scaffold.frameworks import coral as coral_framework
+    out = tmp_path / "out"
+    assert main([*CORAL_ARGS, "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    run = coral_framework.FRAMEWORK.repo_run(load(out / "experiment.yaml"))
+    script = run.command[run.command.index("-c") + 1]
+    assert "SubprocessGrader(" in script and "/swarm/starter/repo" in script and "/swarm/judge/private" in script
+    assert "entry.py" not in script and "common.py" not in script and "coral_entry" not in script
+    grader = json.loads(run.command[-2])
+    assert grader == {"entrypoint": "circle_packing_grader.grader:Grader", "timeout": 600,
+                      "args": {"program_file": "initial_program.py"}, "private": [], "direction": "maximize"}
+    assert json.loads((out / "judge" / "config.json").read_text())["grader"] == grader
+    fake = Fake(generated={"objectives": {"score": 0.25}, "status": "valid"})
+    install(monkeypatch, fake)
+    verdict, steps = check(out, local=True)
+    assert verdict == "ready, image not pushed", steps
+    runs = fake.ran("docker", "run")
+    assert len(runs) == 3 and sum(script in c for c in runs) == 2
+
+
+@pytest.mark.docker
+@pytest.mark.c3
+def test_coral_circle_packing_end_to_end(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert main([*CORAL_ARGS, "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    capsys.readouterr()
+    command = re.search(r"^\s*(docker build -t \S+ \S+)$", (out / "REPORT.md").read_text(), re.M).group(1)
+    ran = run_command(command.split(), seconds=3600)
+    assert ran.code == 0, ran.stderr[-2000:]
+    assert main(["check", "--local", str(out)]) == 0
+    printed = capsys.readouterr().out
+    print(printed)                  # kept for the report: `pytest -rP` shows it
+    assert printed.strip().splitlines()[-1] == "verdict: ready, image not pushed"
+    assert re.search(r"^score +ok +match", printed, re.M), printed

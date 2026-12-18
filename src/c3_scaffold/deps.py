@@ -15,6 +15,8 @@ BASE_IMAGE = "python:3.12-slim-bookworm"
 UV_VERSION = "0.11.26"
 PROBLEM = "/opt/problem"       # where a Karpathy-style image keeps the project and its environment
 HOME = "/opt/home"             # the image's HOME, which holds the prepared data
+# CORAL at the commit we read. PyPI's `coral` is not known to be this project, so CORAL is never installed by name.
+CORAL_GIT = "git+https://github.com/Human-Agent-Society/CORAL@0123dfb939b35228cf2c1fde224cd0561e727408"
 # Import names whose package on PyPI has another name.
 PACKAGE_NAMES = {"cv2": "opencv-python", "sklearn": "scikit-learn", "PIL": "pillow", "yaml": "pyyaml",
                  "skimage": "scikit-image"}
@@ -140,9 +142,12 @@ def dockerfile(deps: list[str], *, coral: bool = False, project: bool = False, p
     Without `project`, `deps` are installed with pip. With `project`, the files (`pyproject.toml`, `uv.lock` when
     present, and the protected files) are copied to /opt/problem and `uv sync` builds the environment there. `prepare`
     is the preparation command, already rewritten to run with the image's Python; it runs in /opt/problem with
-    HOME=/opt/home, so the data it writes is in the image, and the adapter sets the same HOME."""
+    HOME=/opt/home, so the data it writes is in the image, and the adapter sets the same HOME.
+
+    With `coral`, CORAL is installed from its git commit first (pip needs git for that), then `deps`, then each folder
+    in `files` (a local grader package, copied into image/) with `--no-deps`, because its own list names `coral`."""
     if coral:
-        raise NotImplementedError("coral is not built yet")
+        return _coral_dockerfile(deps, files)
     if not (deps or project or prepare is not None):
         return None
     if not (project or prepare is not None):
@@ -162,4 +167,20 @@ def dockerfile(deps: list[str], *, coral: bool = False, project: bool = False, p
     if prepare is not None:
         lines.append(f"RUN {prepare}")
     lines.append(f"RUN chmod -R a+rX {HOME} {PROBLEM}")
+    return "\n".join(lines) + "\n"
+
+
+def _coral_dockerfile(deps: list[str], packages: list[str]) -> str:
+    lines = [f"FROM {BASE_IMAGE}",
+             "RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*",
+             f"RUN pip install --no-cache-dir {CORAL_GIT}"]
+    if deps:
+        lines.append(f"RUN pip install --no-cache-dir {' '.join(shlex.quote(d) for d in deps)}")
+    for name in packages:
+        target = posixpath.join("/opt", name)
+        lines += [f"COPY {json.dumps([name, target])}", f"RUN pip install --no-cache-dir --no-deps {target}"]
+    # CORAL's TaskGrader.get_python_command runs a program with `uv run` when uv is on the PATH and the codebase has a
+    # pyproject.toml; without uv it uses the image's Python, which has the dependencies. The build fails if any
+    # package brought uv in.
+    lines.append("RUN ! command -v uv")
     return "\n".join(lines) + "\n"

@@ -13,7 +13,6 @@ import stat
 import tempfile
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Callable
 
 from c3_scaffold import frameworks, report
 from c3_scaffold.blocks import BLOCKS, effective_exchange
@@ -191,7 +190,7 @@ def _evaluator_doc(e: Experiment) -> dict:
     return {"kind": "Function", "metadata": {"name": "evaluator"}, "spec": spec}
 
 
-def _judge_config(e: Experiment, original: Callable[[str], bytes | None]) -> dict:
+def _judge_config(e: Experiment, original: frameworks.Files) -> dict:
     p = e.problem
     config = {name: _value(p.get(name)) for name in ("metric", "direction", "editable", "timeout_seconds")}
     return {**config, **frameworks.get(e.framework).judge_config(e, original)}
@@ -215,7 +214,7 @@ def _swarm_text(e: Experiment, folder: Path) -> str:
     return dump_all(docs, header=SWARM_HEADER)
 
 
-def _generate(e: Experiment, folder: Path, original: Callable[[str], bytes | None]) \
+def _generate(e: Experiment, folder: Path, original: frameworks.Files) \
         -> tuple[dict[str, bytes | None], dict[str, bytes]]:
     """The regenerated files (None: the file must not exist) and the files of image/. Sets e.problem["image"].
     `original` gives the bytes of a file of judge/original/ by its relative path, or None."""
@@ -279,14 +278,23 @@ def write_folder(e: Experiment, root: Path, out: Path, *, force: bool = False) -
     _check_target(out, root, force)
     if e.framework not in frameworks.FRAMEWORKS:
         raise ExperimentError(f"writing a swarm folder for {e.framework} is not built yet.")
-    task_files, left_out = _collect(root / e.source.get("task", "."), root, out)
+    kind = frameworks.get(e.framework)
+    task_dir = root / e.source.get("task", ".")
+    task_files, left_out = _collect(task_dir, root, out)
+    for folder in kind.folders(e):
+        if not (task_dir / folder).resolve().is_relative_to(root.resolve()):
+            raise ExperimentError(f"the folder {folder} (from the task folder) is outside the repo, so it is not copied.")
+        extra, left = _collect(task_dir / folder, root, out)
+        task_files.update({posixpath.join(folder, k): v for k, v in extra.items()})
+        left_out += left
     e.left_out = left_out
-    original, starter = frameworks.get(e.framework).layout(e, task_files)
-    generated, image_files = _generate(e, out, original.get)        # raises before anything is written
+    original, starter = kind.layout(e, task_files)
+    generated, image_files = _generate(e, out, frameworks.Files(original.get, lambda: list(original)))  # raises before writing
     files: dict[str, bytes] = {
         **{f"judge/original/{k}": v for k, v in original.items()},
+        **{f"judge/{k}": v for k, v in kind.judge_files(e, task_files).items()},
         **{f"starter/{k}": v for k, v in starter.items()},
-        "judge/entry.py": (PACKAGE / "adapters" / frameworks.get(e.framework).adapter).read_bytes(),
+        "judge/entry.py": (PACKAGE / "adapters" / kind.adapter).read_bytes(),
         "judge/common.py": (PACKAGE / "adapters" / "common.py").read_bytes(),
         **{k: v for k, v in generated.items() if v is not None},
         **{f"image/{k}": v for k, v in image_files.items()},
@@ -327,6 +335,12 @@ def _read_original(out: Path, name: str) -> bytes | None:
     return p.read_bytes() if p.is_file() and not p.is_symlink() else None
 
 
+def _original_names(out: Path) -> list[str]:
+    """The regular files of judge/original/, by path relative to it."""
+    base = out / "judge" / "original"
+    return [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file() and not p.is_symlink()]
+
+
 def compile_folder(out: Path) -> Experiment:
     """Regenerate swarm.yaml, evaluator.yaml, judge/config.json, recent.py, image/, starter/TASK.md and REPORT.md from
     the folder's experiment.yaml. judge/original/, judge/entry.py and the rest of starter/ are left as they are. experiment.yaml is saved again
@@ -335,7 +349,8 @@ def compile_folder(out: Path) -> Experiment:
     e = load(out / EXPERIMENT)
     _check_editable_present(e, out)
     stored = e.problem.get("image")
-    generated, image_files = _generate(e, out, lambda name: _read_original(out, name))   # raises before writing
+    original = frameworks.Files(lambda name: _read_original(out, name), lambda: _original_names(out))
+    generated, image_files = _generate(e, out, original)   # raises before writing
     image = e.problem["image"]
     if stored is None or (stored.value, stored.status) != (image.value, image.status):
         save(e, out / EXPERIMENT)                       # _generate changes no other field of e

@@ -100,10 +100,9 @@ def test_several_tasks_are_sorted(tmp_path):
         ("karpathy", "a"), ("coral", "m"), ("coral", "z")]
 
 
-@pytest.mark.parametrize("framework", ["coral"])
-def test_readers_not_built_yet_raise(tmp_path, framework):
-    with pytest.raises(ExperimentError, match=f"{framework} reader is not built yet"):
-        read(tmp_path, Candidate(framework, Path("."), []), None)
+def test_unknown_framework_raises(tmp_path):
+    with pytest.raises(ExperimentError, match="unknown framework 'made-up'"):
+        read(tmp_path, Candidate("made-up", Path("."), []), None)
 
 
 def test_read_text_reports_missing_and_non_utf8(tmp_path):

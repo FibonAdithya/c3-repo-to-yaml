@@ -29,6 +29,20 @@ def plain_image(e: Experiment, original: Callable[[str], bytes | None]) -> dict[
     return {"Dockerfile": dockerfile(list(deps.value)).encode()}
 
 
+class Files:
+    """The files of judge/original/: `files(name)` gives the bytes of one by its relative path (None when there is no
+    such file), and `files.names()` lists them."""
+
+    def __init__(self, get: Callable[[str], bytes | None], names: Callable[[], list[str]]):
+        self._get, self._names = get, names
+
+    def __call__(self, name: str) -> bytes | None:
+        return self._get(name)
+
+    def names(self) -> list[str]:
+        return sorted(self._names())
+
+
 @dataclass
 class RepoRun:
     """The container command that prints the repo's own score on the starter, and how to run it."""
@@ -44,17 +58,22 @@ class Framework:
     adapter: str                # copied to judge/entry.py
     read: Callable              # (root, candidate, config) -> Experiment
     layout: Callable[[Experiment, dict[str, bytes]], tuple[dict[str, bytes], dict[str, bytes]]]  # original/, starter/
-    judge_config: Callable[[Experiment, Callable[[str], bytes | None]], dict]   # keys of judge/config.json of its own
-    image: Callable[[Experiment, Callable[[str], bytes | None]], dict[str, bytes]]   # the files of image/
+    judge_config: Callable[[Experiment, Files], dict]   # keys of judge/config.json of its own
+    image: Callable[[Experiment, Files], dict[str, bytes]]   # the files of image/
     header: Callable[[Experiment], str]     # lines added to TASK.md's header
     repo_run: Callable[[Experiment], RepoRun]   # check: the container command that prints the repo's own score
     report_notes: Callable[[Experiment], list[str]]     # REPORT.md: the framework's known gaps for this experiment
+    # Folders outside the task folder whose files the layout also needs, relative to the task folder ("../code"). The
+    # writer collects them like the task folder and passes their files under that prefix.
+    folders: Callable[[Experiment], list[str]] = lambda e: []
+    # Files written under judge/ beside original/ (for example private data), from the collected files.
+    judge_files: Callable[[Experiment, dict[str, bytes]], dict[str, bytes]] = lambda e, files: {}
 
 
 # The framework modules import the definitions above, so they are imported after them.
-from c3_scaffold.frameworks import karpathy, openevolve  # noqa: E402
+from c3_scaffold.frameworks import coral, karpathy, openevolve  # noqa: E402
 
-FRAMEWORKS: dict[str, Framework] = {f.name: f for f in (openevolve.FRAMEWORK, karpathy.FRAMEWORK)}
+FRAMEWORKS: dict[str, Framework] = {f.name: f for f in (openevolve.FRAMEWORK, karpathy.FRAMEWORK, coral.FRAMEWORK)}
 
 
 def get(name: str) -> Framework:
