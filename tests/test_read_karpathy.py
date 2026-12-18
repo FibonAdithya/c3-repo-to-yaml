@@ -82,7 +82,7 @@ def test_run_command_drops_source_and_the_redirection():
 
 
 def test_conflicting_directions_are_unresolved():
-    metric, direction = metric_and_direction('grep "^loss:" run.log\n\nGet the lowest loss. The highest loss wins.\n',
+    metric, direction = metric_and_direction('grep "^loss:" run.log\n\nGet the lowest loss. Get the highest loss.\n',
                                              "program.md")
     assert metric.status == direction.status == "unresolved"
     assert metric.candidates == ["loss (program.md:1)"]
@@ -223,6 +223,8 @@ def test_scaffold_karpathy_writes_task_md_and_swarm(tmp_path, capsys):
     assert (out / "starter" / "train.py").is_file() and (out / "judge" / "original" / "prepare.py").is_file()
     report = (out / "REPORT.md").read_text(encoding="utf-8")
     assert "printed by code the agent edits" in report
+    assert ("The metric val_bpb and the direction lower come from the sentence at program.md:33; read that line "
+            "before a paid run.") in " ".join(report.split())
     assert "end your turn" not in report.lower()
 
 
@@ -411,3 +413,117 @@ def test_a_prepare_command_with_a_line_break_is_refused(tmp_path, capsys):
     capsys.readouterr()
     assert main(["compile", str(out)]) == 2
     assert "problem.prepare_command" in capsys.readouterr().err
+
+
+# --- Fix round 2 --------------------------------------------------------------------------------------------------
+
+def md2(sentence: str, labels: str) -> tuple:
+    metric, direction = metric_and_direction(f'grep "{labels}" run.log\n\n{sentence}\n', "program.md")
+    return metric.value, direction.value, metric.status, metric.why
+
+
+@pytest.mark.parametrize("sentence", [
+    "Optimise accuracy; minimize peak_vram_mb as a tie-breaker.",
+    "Optimise accuracy; minimize peak_vram_mb.",
+    "Report the highest val_bpb seen during training, but optimise accuracy.",
+])
+def test_a_second_label_in_a_bound_sentence_contests_accuracy(sentence):
+    value, direction, status, why = md2(sentence, "^accuracy:\\|^peak_vram_mb:\\|^val_bpb:")
+    assert (value, direction, status) == (None, None, "unresolved")
+
+
+@pytest.mark.parametrize("sentence", [
+    "Record val_bpb and peak_vram_mb (lower is better for both).",
+    "Record val_bpb and peak_vram_mb, lower is better.",
+])
+def test_a_second_label_in_a_bound_sentence_contests(sentence):
+    value, direction, status, why = md2(sentence, "^val_bpb:\\|^peak_vram_mb:")
+    assert (value, direction, status) == (None, None, "unresolved")
+    assert "program.md:3" in why
+
+
+@pytest.mark.parametrize("sentence", [
+    "Keep the commit with the highest val_bpb improvement.",
+    "Highest val_loss reduction wins.",
+    "Maximize val_bpb degradation to test robustness.",
+])
+def test_a_label_that_modifies_a_noun_is_not_bound(sentence):
+    assert md2(sentence, "^val_bpb:\\|^val_loss:")[:3] == (None, None, "unresolved")
+
+
+@pytest.mark.parametrize("sentence,direction", [
+    ("Get the lowest val_loss", "lower"), ("Get the lowest val_loss, always.", "lower"),
+    ("Get the lowest val_loss; nothing else.", "lower"), ("Maximise val_loss!", "higher"),
+    ("Get the lowest val_loss: the bits per byte.", "lower"), ("(Get the lowest val_loss)", "lower"),
+    ("Get the lowest val_loss(bpb).", "lower"), ("Get the lowest val_loss—always.", "lower"),
+])
+def test_a_label_that_ends_its_phrase_is_bound(sentence, direction):
+    assert md2(sentence, "^val_loss:")[:3] == ("val_loss", direction, "read")
+
+
+@pytest.mark.parametrize("text", [
+    "```\nuv run accelerate launch --num_processes 8 \\\n  python train.py > run.log 2>&1\n```\n",
+    "```\nuv run train.py --depth 12 \\\n  --batch 64 > run.log 2>&1\n```\n",
+    "```\nCUDA_VISIBLE_DEVICES=0 \\\n  uv run train.py > run.log 2>&1\n```\n",
+    "```\nuv run train.py > run.log 2>&1 \\\n  --batch 64\n```\n",
+])
+def test_a_continued_fenced_command_is_unresolved(text):
+    f = run_command(text, "program.md")
+    assert f.status == "unresolved" and f.value is None and f.candidates, (f.value, f.why)
+    assert "\\" in f.why
+
+
+@pytest.mark.parametrize("text", [
+    "- Run it: uv run train.py > run.log 2>&1 and wait for it.\n",
+    "```\nuv run train.py > run.log 2>&1 and wait\n```\n",
+    "```\nuv run train.py > run.log 2>&1 &\n```\n",
+    "Run: `uv run train.py > run.log --fast`\n",
+])
+def test_only_2_to_1_may_follow_the_log_target(text):
+    f = run_command(text, "program.md")
+    assert f.status == "unresolved" and f.value is None, (f.value, f.why)
+
+
+@pytest.mark.parametrize("text,word", [
+    ("Run `timeout 600 uv run train.py > run.log 2>&1`.\n", "timeout"),
+    ("Run the tests with `pytest > test.log 2>&1` before committing.\n", "pytest"),
+    ("Run: `nohup python train.py > run.log 2>&1`\n", "nohup"),
+    ("Run: `sudo python train.py > run.log 2>&1`\n", "sudo"),
+    ("Run: `env X=1 python train.py > run.log 2>&1`\n", "env"),
+    ("Run: `uv sync > run.log 2>&1`\n", "uv"),
+])
+def test_a_command_the_adapter_does_not_know_is_unresolved(text, word):
+    f = run_command(text, "program.md")
+    assert f.status == "unresolved" and f"`{word}`" in f.why, (f.value, f.why)
+
+
+def test_the_seven_fixtures_keep_their_commands():
+    commands = {repo: read_repo(repo).problem["run_command"] for repo in (
+        "karpathy_autoresearch", "marketcalls_emacrossover-autoresearch", "jellyheadandrew_autoresearch-robotics",
+        "pmocz_gs_autoresearch", "alif-munim_autosae", "ethanhe42_nanoRL", "Rkcr7_autoresearch-sudoku")}
+    assert {r: f.value for r, f in commands.items()} == {
+        "karpathy_autoresearch": "uv run train.py", "marketcalls_emacrossover-autoresearch": "python prepare.py",
+        "jellyheadandrew_autoresearch-robotics": "uv run train.py --headless",
+        "pmocz_gs_autoresearch": "python optimize.py", "alif-munim_autosae": None,
+        "ethanhe42_nanoRL": "uv run python gsm8k_grpo.py", "Rkcr7_autoresearch-sudoku": "bash bench.sh"}
+    assert "several" in commands["alif-munim_autosae"].why
+
+
+NEGATED_EDITABLE = [
+    "`prepare.py` is not the file you modify.\n",
+    "Do NOT treat `prepare.py` as the file you modify.\n",
+    "`prepare.py` (not the file you modify) holds the data loader.\n",
+]
+
+
+@pytest.mark.parametrize("sentence", NEGATED_EDITABLE)
+def test_a_negated_editable_sentence_names_nothing(sentence, tmp_path):
+    p = editable_of(sentence, tmp_path)
+    assert p["editable"].status == "unresolved" and p["editable"].candidates == []
+    assert "calls no path" in p["editable"].why
+
+
+@pytest.mark.parametrize("sentence", NEGATED_EDITABLE)
+def test_a_negated_editable_sentence_beside_the_real_one(sentence, tmp_path):
+    p = editable_of(sentence + "\n- `train.py` — the file you modify.\n", tmp_path)
+    assert (p["editable"].value, p["editable"].status) == (["train.py"], "read")

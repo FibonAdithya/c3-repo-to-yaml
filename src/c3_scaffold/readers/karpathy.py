@@ -23,9 +23,11 @@ PROJECT_PYTHON = "/opt/problem/.venv/bin/python"     # the image's project envir
 PLAIN_PYTHON = "python3"
 GOAL_DIRECTION = {"lowest": "lower", "minimise": "lower", "minimize": "lower", "lower is better": "lower",
                   "highest": "higher", "maximise": "higher", "maximize": "higher", "higher is better": "higher"}
-# A goal word binds a label only right before it (one article may stand between) or right after it (at most three
-# spaces or punctuation marks between). Goal words and articles match without case; the label keeps its case.
-GOAL_BEFORE = r"\b(?i:(lowest|highest|minimi[sz]e|maximi[sz]e))\s+(?:(?i:the|a|an)\s+)?(?<!\w){label}(?!\w)"
+# A goal word binds a label only right before it (one article may stand between, and the label must then end the
+# sentence or be followed by punctuation or a dash) or right after it (at most three spaces or punctuation marks
+# between). Goal words and articles match without case; the label keeps its case.
+GOAL_BEFORE = (r"\b(?i:(lowest|highest|minimi[sz]e|maximi[sz]e))\s+(?:(?i:the|a|an)\s+)?(?<!\w){label}"
+               r"(?=\s*$|[.,;:!)(\-–—])")     # the label ends its phrase: it is not a modifier of a following noun
 GOAL_AFTER = r"(?<!\w){label}(?!\w)[^\w]{{0,3}}(?i:(lower is better|higher is better))\b"
 # A bound sentence that also holds one of these does not state the goal plainly, so it contests the label.
 CONTESTING = re.compile(r"\bnot\b|n't\b|\bnever\b|\bwithout\b|\bwhile\b|\binstead\b|\brather than\b|\?", re.I)
@@ -133,7 +135,8 @@ def bound_directions(label: str, sentence: str) -> list[str]:
 
 def metric_and_direction(text: str, name: str) -> tuple[Field, Field]:
     """The agreement rule: exactly one grep label is bound to a goal word, in sentences that agree on the direction,
-    and no bound sentence contests it (a negation, `without`, `while`, `instead`, `rather than` or a question).
+    and no bound sentence contests it (a negation, `without`, `while`, `instead`, `rather than`, a question, or
+    another grep label named in the same sentence).
     A sentence that names a label with a goal word that does not bind it is ignored."""
     labels = grep_labels(text)
     candidates = [f"{label} ({name}:{line})" for label, line in labels]
@@ -147,14 +150,16 @@ def metric_and_direction(text: str, name: str) -> tuple[Field, Field]:
             directions = bound_directions(label, s.text)
             if not directions:
                 continue
-            if CONTESTING.search(s.text):
+            others = [o for o, _ in labels if o != label and _has_label(o, s.text)]
+            if CONTESTING.search(s.text) or others:
                 contested.append((label, s))
             else:
                 support.setdefault(label, []).extend((d, s) for d in directions)
     if contested:
         said = "; ".join(f"{name}:{s.line} (\"{s.text}\")" for _, s in contested)
         why = (f"a sentence that binds a goal word to {', '.join(dict.fromkeys(l for l, _ in contested))} also holds "
-               f"a negation, a contrast or a question, so it does not state the goal plainly: {said}")
+               f"a negation, a contrast, a question or another grep label, so it does not state the goal plainly: "
+               f"{said}")
         return unresolved(why, candidates), unresolved(why, candidates)
     if not support:
         why = (f"no grep label of {name} is bound to a goal word (\"lowest <label>\", \"minimise the <label>\", "
@@ -184,34 +189,61 @@ def _clean_command(command: str) -> str:
     return " ".join(command.split())
 
 
-def run_commands(text: str) -> tuple[list[tuple[str, int]], list[int]]:
+def _after_log(span: str) -> str | None:
+    """Why the text after the `.log` target is not a plain redirection, or None. Only `2>&1` may follow it."""
+    match = REDIRECT.search(span)
+    after = span[match.end():].strip() if match else ""
+    if after in ("", "2>&1"):
+        return None
+    return f"`{after}` follows the .log target, and only `2>&1` may"
+
+
+def run_commands(text: str) -> list[tuple[str, int, str | None]]:
     """Every command whose output goes to a `.log` file, without a leading `source … &&` and the redirection, with
-    its line, in order and without repeats; and the lines where such a command stands in running prose.
+    its line and why it cannot be taken as written (None when it can), in order and without repeats.
 
     A command is taken from an inline backtick span (every span of the line that redirects), from a line of a fenced
-    block, or from a list item `<label>: <command>`. In running prose we cannot tell where the command ends."""
-    found: dict[str, int] = {}
-    prose: list[int] = []
+    block, or from a list item `<label>: <command>`. In running prose we cannot tell where the command ends; a fenced
+    line continued with a backslash is only part of the command; and only `2>&1` may follow the `.log` target."""
+    found: dict[str, tuple[int, str | None]] = {}
     lines = text.splitlines()
+    chain: list[str] = []           # the fenced lines before this one that end with a backslash
     for number, (raw, fenced) in enumerate(zip(lines, _fenced(lines)), 1):
+        continued = fenced and bool(chain)
+        chain = chain + [raw.strip()] if fenced and raw.rstrip().endswith("\\") else []
         if not REDIRECT.search(raw):
             continue
+        entries: list[tuple[str, str | None]] = []
         spans = [span for span in TICKS.findall(raw) if REDIRECT.search(span)]
-        if not spans:
-            item = LIST_ITEM.match(raw)
-            labelled = item is not None and LINE_LABEL.match(raw[item.end():]) is not None
-            if labelled:
-                spans = [LINE_LABEL.sub("", raw[item.end():], count=1)]
-            elif fenced:
-                spans = [raw]
-            else:
-                prose.append(number)
-                continue
-        for span in spans:
+        item = LIST_ITEM.match(raw)
+        if spans:
+            entries = [(span, _after_log(span)) for span in spans]
+        elif item is not None and LINE_LABEL.match(raw[item.end():]) is not None:
+            span = LINE_LABEL.sub("", raw[item.end():], count=1)
+            entries = [(span, _after_log(span))]
+        elif fenced and (continued or raw.rstrip().endswith("\\")):
+            whole = " ".join(chain if raw.rstrip().endswith("\\") else [*chain_before(lines, number), raw.strip()])
+            entries = [(whole, "the command is continued over several lines with `\\`, so this line is only part of it")]
+        elif fenced:
+            entries = [(raw, _after_log(raw))]
+        else:
+            entries = [(raw, "it stands in running prose, where we cannot tell where the command starts and ends; "
+                             "write the command in backticks")]
+        for span, problem in entries:
             command = _clean_command(span)
-            if command:
-                found.setdefault(command, number)
-    return list(found.items()), prose
+            if command and command not in found:
+                found[command] = (number, problem)
+    return [(command, line, problem) for command, (line, problem) in found.items()]
+
+
+def chain_before(lines: list[str], number: int) -> list[str]:
+    """The lines ending with a backslash right before line `number` (1-based), in order."""
+    before: list[str] = []
+    i = number - 2
+    while i >= 0 and lines[i].rstrip().endswith("\\"):
+        before.insert(0, lines[i].strip())
+        i -= 1
+    return before
 
 
 def _operator(command: str) -> str | None:
@@ -277,24 +309,31 @@ def _program_file(command: str) -> str | None:
     return None
 
 
+RUNNABLE = ("python", "python3", "bash", "sh")    # and `uv run`: the starts the adapter knows how to run
+
+
+def _start_problem(command: str) -> str | None:
+    args = shlex.split(command)
+    if args[:2] == ["uv", "run"] or args[0] in RUNNABLE:
+        return None
+    return (f"it starts with `{args[0]}`, and the adapter does not know how to run that (it runs commands that start "
+            "with python, python3, uv run, bash or sh)")
+
+
 def run_command(text: str, name: str) -> Field:
-    found, prose = run_commands(text)
-    if prose:
-        return unresolved(f"{name}:{prose[0]} redirects a command to a .log file in running prose, where we cannot "
-                          "tell where the command starts and ends; write the command in backticks",
-                          [f"{command} ({name}:{line})" for command, line in found])
+    found = run_commands(text)
+    candidates = [f"{command} ({name}:{line})" for command, line, _ in found]
     if not found:
         return unresolved(f"{name} names no command whose output goes to a .log file")
     if len(found) > 1:
-        return unresolved(f"{name} names several run commands whose output goes to a .log file; choose one",
-                          [f"{command} ({name}:{line})" for command, line in found])
-    [(command, line)] = found
-    problem = command_problem(command)
+        return unresolved(f"{name} names several run commands whose output goes to a .log file; choose one", candidates)
+    [(command, line, problem)] = found
+    problem = problem or command_problem(command) or _start_problem(command)
     if problem is None and adapter_command(command, project=True) is None:
         problem = "it passes options to uv run"
     if problem is not None:
         return unresolved(f"the run command `{command}` at {name}:{line} cannot be run as an argument list, which is "
-                          f"how the evaluator runs it without a shell: {problem}", [f"{command} ({name}:{line})"])
+                          f"how the evaluator runs it without a shell: {problem}", candidates)
     return field(command, "read", f"{name}:{line}", "the one command whose output goes to a .log file")
 
 
@@ -322,12 +361,13 @@ def editable_paths(text: str) -> tuple[list[tuple[str, int]], list[tuple[list[st
     that do so with several paths, which we cannot split.
 
     A sentence with the phrase and exactly one path gives that path; repeats count once, and several such sentences
-    give several editable files. A sentence with the phrase and several paths gives none: it is set aside, and the
+    give several editable files. A sentence with a negation, a contrast or a question names nothing (`prepare.py`
+    is not the file you modify). A sentence with the phrase and several paths gives none: it is set aside, and the
     caller ignores it when a single-path sentence names one of its paths, and is unresolved otherwise."""
     found: dict[str, int] = {}
     mixed: list[tuple[list[str], int]] = []
     for s in sentences(text, keep_ticks=True):
-        if EDITABLE_PHRASE.search(s.text):
+        if EDITABLE_PHRASE.search(s.text) and not CONTESTING.search(s.text):
             spans = list(dict.fromkeys(posixpath.normpath(span) for span in TICKS.findall(s.text)
                                        if PATH_LIKE.fullmatch(span) and ("." in span or "/" in span)))
             if len(spans) == 1:
@@ -454,7 +494,7 @@ def read_karpathy(root: Path, c: Candidate, config: Path | None) -> Experiment:
         problem["protected"] = field(protected, "read", f"{name}:1",
                                      "files that program.md names and the agent does not edit; the image gets them "
                                      "for the prepare command")
-    run_files = {posixpath.normpath(f) for f in (_program_file(cmd) for cmd, _ in run_commands(text)[0]) if f}
+    run_files = {posixpath.normpath(f) for f in (_program_file(cmd) for cmd, _, _ in run_commands(text)) if f}
     prepare = prepare_command(text, name, run_files)
     if prepare is not None:
         problem["prepare_command"] = prepare

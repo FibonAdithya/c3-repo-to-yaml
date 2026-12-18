@@ -1,4 +1,5 @@
 """REPORT.md: what was read, inferred, defaulted, dropped and left unresolved, and the commands to run next."""
+import re
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +120,12 @@ def render(e: Experiment, left_out: list[str], out: Path, *, files_in: Path | No
     if left_out:
         lines += ["## Files left out", "", *(f"- {entry}" for entry in left_out), ""]
     gaps = list(FRAMEWORK_GAPS.get(e.framework, ()))
+    metric, direction = e.problem.get("metric"), e.problem.get("direction")
+    if (e.framework == "karpathy" and metric is not None and direction is not None and metric.status == "read"
+            and direction.status == "read" and re.fullmatch(r".+\.md:\d+", metric.source)):
+        # The agreement rule cannot tell a primary metric from a secondary one when only the secondary is bound.
+        gaps.append(f"The metric {metric.value} and the direction {direction.value} come from the sentence at "
+                    f"{metric.source}; read that line before a paid run.")
     private = e.problem.get("private")
     if private is not None and private.status != "unresolved" and private.value:
         gaps.append(PRIVATE_GAP)

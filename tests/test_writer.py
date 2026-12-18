@@ -479,3 +479,25 @@ def test_compile_refuses_an_editable_path_that_the_folder_lacks(tmp_path, capsys
     err = capsys.readouterr().err
     assert "solver.py" in err and "c3-scaffold" in err
     assert snapshot(out) == before
+
+
+def test_karpathy_report_points_to_the_metric_sentence_only_when_it_was_read(tmp_path):
+    from c3_scaffold.model import Field
+    repo = Path(__file__).parent / "fixtures" / "repos" / "karpathy_autoresearch"
+    out = tmp_path / "out"
+    assert main([str(repo), "-o", str(out), "--image-repo", "c3-scaffold-test"]) == 0
+    report = " ".join((out / "REPORT.md").read_text().split())
+    assert "come from the sentence at program.md:33; read that line before a paid run." in report
+    e = load(out / "experiment.yaml")
+    e.problem["metric"] = Field("val_bpb", "read", "experiment.yaml")       # set by the user, not from a sentence
+    e.problem["direction"] = Field("lower", "read", "experiment.yaml")
+    save(e, out / "experiment.yaml")
+    main(["compile", str(out)])
+    assert "read that line before a paid run" not in " ".join((out / "REPORT.md").read_text().split())
+    e.problem["metric"] = Field(None, "unresolved", why="x")
+    save(e, out / "experiment.yaml")
+    main(["compile", str(out)])
+    assert "read that line before a paid run" not in " ".join((out / "REPORT.md").read_text().split())
+    circle = tmp_path / "cp"
+    scaffold(circle)
+    assert "read that line before a paid run" not in (circle / "REPORT.md").read_text()
