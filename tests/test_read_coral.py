@@ -9,7 +9,7 @@ import yaml
 
 from c3_scaffold.cli import main
 from c3_scaffold.deps import CORAL_GIT, dockerfile
-from c3_scaffold.model import load
+from c3_scaffold.model import HEADER, load
 from c3_scaffold.readers import Candidate
 from c3_scaffold.readers.coral import read_coral
 from c3_scaffold.yamlio import load_all
@@ -259,7 +259,11 @@ def mnist_copy(tmp_path: Path) -> Path:
 def test_mnist_folder_leaves_binaries_out_and_keeps_taskdata_private(tmp_path):
     root = mnist_copy(tmp_path)
     out = tmp_path / "out"
-    assert main([str(root), "--task", str(MNIST), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    assert main([str(root), "--task", str(MNIST), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    data = load(out / "experiment.yaml").problem["data"]
+    assert data.status == "unresolved" and set(data.candidates) == {
+        f"examples/mnist/{name}" for name in ("seed/data/train.npz", "seed/data/test.npz",
+                                              "taskdata/answers/test_labels.npz")}
     files = [p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()]
     assert not [f for f in files if f.endswith(".npz")]
     assert not [f for f in files if f.startswith("starter/") and "taskdata" in f]
@@ -345,3 +349,82 @@ def test_grader_package_without_dependencies_or_pyproject(tmp_path):
     assert (e.problem["dependencies"].value, e.problem["dependencies"].status) == ([], "read")
     _, e = make_task(tmp_path / "b", text)
     assert e.problem["dependencies"].status == "unresolved" and "does not exist" in e.problem["dependencies"].why
+
+
+# --- Task data that c3 cannot upload --------------------------------------------------------------------------------
+
+def data_task(tmp_path: Path, binary: bool) -> Path:
+    """A CORAL task with a file in seed/ and one in a private folder, binary or text."""
+    root = tmp_path / "repo"
+    task = root / "task"
+    (task / "seed" / "data").mkdir(parents=True)
+    (task / "answers").mkdir()
+    # repo_path is seed/, so the workspace does not hold answers/ and only the private rule finds labels.npz
+    (task / "task.yaml").write_text(BASE + "  private:\n    - answers\nworkspace:\n  repo_path: ./seed\n")
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    if binary:
+        (task / "seed" / "data" / "train.npz").write_bytes(b"PK\x03\x04\x00\x00binary")
+        (task / "answers" / "labels.npz").write_bytes(b"PK\x03\x04\x00\x00labels")
+    else:
+        (task / "seed" / "data" / "train.csv").write_text("1,2\n")
+        (task / "answers" / "labels.csv").write_text("3\n")
+    return root
+
+
+def test_task_data_that_c3_cannot_upload_is_unresolved(tmp_path):
+    root = data_task(tmp_path, binary=True)
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    e = load(out / "experiment.yaml")
+    assert e.problem["workspace"].value == ["seed"]
+    data = e.problem["data"]
+    assert data.status == "unresolved"
+    assert {"task/seed/data/train.npz", "task/answers/labels.npz"} <= set(data.candidates)
+    assert "text files only" in data.why and "image/Dockerfile" in data.why and "problem.data" in data.why
+    assert (out / "REPORT.md").read_text().startswith("Not ready")
+    assert not [p for p in out.rglob("*") if p.suffix == ".npz"]
+
+
+def test_text_task_data_has_no_data_field(tmp_path):
+    root = data_task(tmp_path, binary=False)
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    assert "data" not in load(out / "experiment.yaml").problem
+
+
+def test_setting_data_by_hand_settles_the_folder(tmp_path):
+    root = data_task(tmp_path, binary=True)
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    doc = yaml.safe_load((out / "experiment.yaml").read_text())
+    doc["problem"]["data"] = {"value": "in the image", "status": "read"}
+    (out / "experiment.yaml").write_text(HEADER + yaml.safe_dump(doc, sort_keys=False))
+    assert main(["compile", str(out)]) == 0
+    assert not (out / "REPORT.md").read_text().startswith("Not ready")
+
+
+def test_many_left_out_files_list_twenty_and_a_count(tmp_path):
+    root = data_task(tmp_path, binary=True)
+    for i in range(25):
+        (root / "task" / "seed" / "data" / f"part{i:02}.bin").write_bytes(b"\x00\x01")
+    e = read_coral(root, Candidate("coral", Path("task"), [Path("task.yaml")]), None)
+    candidates = e.problem["data"].candidates
+    assert len(candidates) == 21 and candidates[-1] == "and 7 more"
+
+
+def test_circle_packing_has_no_data_field():
+    assert "data" not in fixture(CP).problem
+
+
+def test_folders_and_compiled_python_that_c3_always_drops_are_not_task_data(tmp_path):
+    root = data_task(tmp_path, binary=False)
+    (root / "task" / "seed" / "__pycache__").mkdir()
+    (root / "task" / "seed" / "__pycache__" / "program.cpython-312.pyc").write_bytes(b"\x00\x01")
+    (root / "task" / "seed" / "old.pyc").write_bytes(b"\x00\x01")
+    e = read_coral(root, Candidate("coral", Path("task"), [Path("task.yaml")]), None)
+    assert "data" not in e.problem
+
+
+def test_mnist_fixture_has_no_binary_data_and_no_data_field():
+    assert not list((ROOT / MNIST).rglob("*.npz"))
+    assert "data" not in fixture(MNIST).problem

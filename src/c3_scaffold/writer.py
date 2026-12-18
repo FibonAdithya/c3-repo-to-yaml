@@ -9,12 +9,11 @@ import math
 import os
 import posixpath
 import shutil
-import stat
 import tempfile
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 from c3_scaffold import frameworks, report
+from c3_scaffold.collect import collect as _collect
 from c3_scaffold.blocks import BLOCKS, effective_exchange
 from c3_scaffold.compiler import compile_loop, default_settings
 from c3_scaffold.frameworks import UNRESOLVED
@@ -25,14 +24,6 @@ from c3_scaffold.yamlio import dump_all
 DEFAULT_IMAGE = "python:3.12"
 EXPERIMENT = "experiment.yaml"
 PACKAGE = Path(__file__).parent
-
-# What `c3 swarm start` leaves out (c3 docs, "Launch a Swarm"). Names are compared in lower case.
-CREDENTIAL_FILES = (".env", ".envrc", ".env.*", ".env-*", ".env~*", "*.env", ".npmrc", ".yarnrc", ".yarnrc.yml",
-                    ".pypirc", ".netrc", "_netrc", ".git-credentials", ".pgpass", ".dockercfg", "id_rsa", "id_dsa",
-                    "id_ecdsa", "id_ed25519", "*.pem", "*.key", ".c3")
-CREDENTIAL_FOLDERS = (".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config", ".c3")
-DROPPED_FOLDERS = ("__pycache__", ".git", "node_modules", "target", ".venv", "improved")
-DROPPED_SUFFIXES = (".pyc",)
 
 TASK_HEADER = """\
 # {name}
@@ -80,72 +71,6 @@ def task_header(e: Experiment) -> str:
         name=e.name, repo=e.source.get("repo", ""), task=e.source.get("task", "."),
         editable=", ".join(f"`{p}`" for p in paths) if isinstance(paths, list) else paths,
         submit=_value(e.problem.get("submit")), scoring=scoring, runs=kind.header(e) if kind else "")
-
-
-# --- Reading the task folder ----------------------------------------------------------------------------------------
-
-def _folder_reason(name: str) -> str | None:
-    low = name.lower()
-    if low in CREDENTIAL_FOLDERS:
-        return "a credential folder, which c3 does not upload"
-    if low in DROPPED_FOLDERS:
-        return "a folder that c3 leaves out"
-    return None
-
-
-def _file_reason(name: str) -> str | None:
-    low = name.lower()
-    if any(fnmatchcase(low, pattern) for pattern in CREDENTIAL_FILES):
-        return "a credential file, which c3 does not upload"
-    if low.endswith(DROPPED_SUFFIXES):
-        return "compiled Python, which c3 leaves out"
-    return None
-
-
-def _is_text(data: bytes) -> bool:
-    if b"\x00" in data:
-        return False
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return True
-
-
-def _collect(task_dir: Path, root: Path, skip: Path) -> tuple[dict[str, bytes], list[str]]:
-    """The text files of the task folder by path relative to it, and the files left out as "`path`: reason"."""
-    kept: dict[str, bytes] = {}
-    left: list[str] = []
-    skip = skip.resolve()
-
-    def leave(p: Path, reason: str) -> None:
-        left.append(f"`{Path(os.path.relpath(p, root)).as_posix()}`: {reason}")
-
-    for folder, dirs, names in os.walk(task_dir):
-        here = Path(folder)
-        keep_dirs = []
-        for d in sorted(dirs):
-            p = here / d
-            reason = ("a symbolic link, which is never followed" if p.is_symlink() else
-                      "the output folder itself" if p.resolve() == skip else _folder_reason(d))
-            if reason is None:
-                keep_dirs.append(d)
-            else:
-                leave(p, reason)
-        dirs[:] = keep_dirs
-        for name in sorted(names):
-            p = here / name
-            mode = os.lstat(p).st_mode
-            reason = ("a symbolic link, which is never followed" if stat.S_ISLNK(mode) else
-                      "not a regular file" if not stat.S_ISREG(mode) else _file_reason(name))
-            if reason is None:
-                data = p.read_bytes()
-                if _is_text(data):
-                    kept[p.relative_to(task_dir).as_posix()] = data
-                    continue
-                reason = "not a UTF-8 text file, and c3 uploads text only"
-            leave(p, reason)
-    return kept, left
 
 
 # --- Generated files ------------------------------------------------------------------------------------------------

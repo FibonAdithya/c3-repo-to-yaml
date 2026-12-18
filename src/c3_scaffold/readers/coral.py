@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from c3_scaffold.blocks import conflicts, is_count, row
+from c3_scaffold.collect import COMPILED, DROPPED_FOLDER, left_out
 from c3_scaffold.compiler import default_settings
 from c3_scaffold.deps import _pyproject, _requirement_name
 from c3_scaffold.model import Experiment, Field
@@ -21,6 +22,7 @@ CORAL_DEFAULTS = {
 }
 DEFAULT_HEARTBEAT = (("reflect", 1), ("consolidate", 10), ("pivot", 5), ("lint_wiki", 10))   # AgentConfig.heartbeat
 HEARTBEAT_BLOCKS = (("reflect", "reflect"), ("pivot", "pivot"), ("consolidate", "tidy"))     # in the row's order
+DATA_LISTED = 20                # left-out data files named in the reason; the rest are counted
 NO_LIMIT_SECONDS = 1500         # our timeout for CORAL's `grader.timeout: 0`, which means no limit
 DIRECTIONS = {"maximize": "higher", "minimize": "lower"}
 INSTALLERS = (["pip", "install"], ["pip3", "install"], ["uv", "pip", "install"], ["python", "-m", "pip", "install"])
@@ -178,6 +180,23 @@ def _workspace(r: _Reader) -> Field:
                "root, so the workspace is seed/ beside task.yaml, which CORAL copies into the workspace")
     status, source = ("default", "") if raw is MISSING else ("read", r.doc.source("workspace.repo_path"))
     return field(parts, status, source, why)
+
+
+def _data(r: _Reader, workspace: Field, private: Field) -> Field | None:
+    """Unresolved when the writer's rules (collect.left_out) leave out a file of the workspace or of a grader.private
+    entry: c3 uploads text files only, so the task would run without it. None when every such file is copied. Folders
+    and compiled Python that c3 always drops (.git, __pycache__, .pyc) are not task data."""
+    folders = list(workspace.value or []) + (list(private.value) if private.status != "unresolved" else [])
+    found = [path for folder in folders for path, reason in left_out(r.task_dir / folder, r.root)
+             if reason not in (DROPPED_FOLDER, COMPILED)]
+    paths = list(dict.fromkeys(found))
+    if not paths:
+        return None
+    listed = paths[:DATA_LISTED] + ([f"and {len(paths) - DATA_LISTED} more"] if len(paths) > DATA_LISTED else [])
+    return unresolved(f"c3 uploads text files only, so {len(paths)} file(s) of the task's workspace or grader.private "
+                      "were left out (binary, not UTF-8, a symbolic link or a credential name). Put them into the image "
+                      "(edit image/Dockerfile) or into a c3 data resource, then set problem.data with status read in "
+                      "experiment.yaml and run c3-scaffold compile.", candidates=listed)
 
 
 def _setup_line(line: str) -> tuple[list[str], bool] | None:
@@ -383,6 +402,9 @@ def read_coral(root: Path, c: Candidate, config: Path | None) -> Experiment:
         "private": _private(r),
         "workspace": workspace,
     }
+    data = _data(r, workspace, problem["private"])
+    if data is not None:
+        problem["data"] = data
     if package is not None:
         problem["grader_package"] = package
     problem["grader_args"] = _mapping_or_list(r, "grader.args", dict, {})
