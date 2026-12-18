@@ -1,7 +1,7 @@
 """`c3-scaffold check <folder>`: decide whether a swarm folder is ready to run.
 
-The steps run in order, and a failed step stops the later ones: no field is unresolved; c3's dry run accepts the
-folder; the hardware is one that `c3 list --all` names; the image exists; the generated evaluator gives the starter the
+The steps run in order, and a failed step stops the later ones: no field is unresolved and every generated file is
+what experiment.yaml gives (the writer regenerates them in memory); c3's dry run accepts the folder; the hardware is one that `c3 list --all` names; the image exists; the generated evaluator gives the starter the
 score that the repo's own evaluator gives it. This is the only command that runs repo code, and it runs it only inside
 `docker run`, with no network, a read-only root file system and c3's HOME (a framework's own run may keep the
 image's HOME instead, where its data was prepared).
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from c3_scaffold import frameworks, report
+from c3_scaffold import frameworks, report, writer
 from c3_scaffold.frameworks import KEY
 from c3_scaffold.frameworks import problem_value as _value
 from c3_scaffold.model import Experiment, ExperimentError, load
@@ -131,18 +131,33 @@ def _evaluator_spec(folder: Path) -> dict:
                               f"`c3-scaffold compile {folder}`.") from None
 
 
-def _stale(what: str, written, wanted, folder: Path) -> str:
-    return (f"evaluator.yaml names the {what} {written!r} but experiment.yaml says {wanted!r}; run "
-            f"`c3-scaffold compile {folder}`")
+def _stale(folder: Path) -> str | None:
+    """The first generated file of `folder` that is not what the writer generates from its experiment.yaml now, or
+    None. The writer regenerates the files in memory, so nothing is written."""
+    wanted = writer.regenerate(folder)
+    for name, data in wanted.items():
+        p = folder / name
+        have = p.read_bytes() if p.is_file() and not p.is_symlink() else None
+        if have != data:
+            return name
+    image = folder / "image"
+    extra = sorted(p.relative_to(folder).as_posix() for p in image.rglob("*") if not p.is_dir()) \
+        if image.is_dir() else []
+    return next((name for name in extra if name not in wanted), None)
 
 
 # --- The steps ------------------------------------------------------------------------------------------------------
 
 def _unresolved(e: Experiment, folder: Path) -> Step:
-    reasons = report.not_ready(e, folder)
+    """No field is unresolved, the upload limits hold, and every generated file is what experiment.yaml gives."""
+    reasons = [r.replace("`", "") for r in report.not_ready(e, folder)]
+    stale = _stale(folder)
+    if stale is not None:
+        reasons.append(f"{stale} differs from what experiment.yaml gives (experiment.yaml was edited after the last "
+                       f"compile, or {stale} was edited by hand); run c3-scaffold compile {folder}")
     if reasons:
-        return Step(STEPS[0], False, "; ".join(r.replace("`", "") for r in reasons))
-    return Step(STEPS[0], True, "every field is settled")
+        return Step(STEPS[0], False, "; ".join(reasons))
+    return Step(STEPS[0], True, "every field is settled and the generated files are current")
 
 
 def _dry_run(folder: Path) -> Step:
@@ -170,9 +185,7 @@ def _dry_run(folder: Path) -> Step:
 
 def _hardware(e: Experiment, spec: dict, folder: Path) -> tuple[Step, bool]:
     """The step, and whether the hardware needs a GPU."""
-    name, wanted = spec.get("hardware"), _value(e, "hardware")
-    if name != wanted:
-        return Step(STEPS[2], False, _stale("hardware", name, wanted, folder)), False
+    name = spec.get("hardware")          # the first step showed that evaluator.yaml is what experiment.yaml gives
     if name is None:
         return Step(STEPS[2], None, "no hardware is set, so c3 runs the evaluator on its default machine"), False
     ran = run_command(["c3", "list", "--all", "--json"], C3_SECONDS)
@@ -193,9 +206,7 @@ def _hardware(e: Experiment, spec: dict, folder: Path) -> tuple[Step, bool]:
 
 
 def _image(e: Experiment, spec: dict, folder: Path, local: bool) -> Step:
-    image, wanted = spec.get("image"), _value(e, "image")
-    if image != wanted:
-        return Step(STEPS[3], False, _stale("image", image, wanted, folder))
+    image = spec.get("image")
     daemon = run_command(["docker", "version", "--format", "{{.Server.Version}}"], DOCKER_SECONDS)
     if daemon.missing:
         return Step(STEPS[3], False, "docker is not installed (not on the PATH)")

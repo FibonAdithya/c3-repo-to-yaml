@@ -266,6 +266,17 @@ def _original_names(out: Path) -> list[str]:
     return [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file() and not p.is_symlink()]
 
 
+def regenerate(out: Path) -> dict[str, bytes | None]:
+    """What `compile` would write into `out` from its experiment.yaml, without writing anything: each generated file
+    by its path in the folder (None: the file must not exist), and every file of image/ under "image/". REPORT.md is
+    not included. `check` compares the folder with this."""
+    out = Path(out).absolute()
+    e = load(out / EXPERIMENT)
+    original = frameworks.Files(lambda name: _read_original(out, name), lambda: _original_names(out))
+    generated, image_files = _generate(e, out, original)
+    return {**generated, **{f"image/{k}": v for k, v in image_files.items()}}
+
+
 def compile_folder(out: Path) -> Experiment:
     """Regenerate swarm.yaml, evaluator.yaml, judge/config.json, recent.py, image/, starter/TASK.md and REPORT.md from
     the folder's experiment.yaml. judge/original/, judge/entry.py and the rest of starter/ are left as they are. experiment.yaml is saved again

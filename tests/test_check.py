@@ -324,7 +324,8 @@ def test_image_in_evaluator_yaml_must_match_experiment_yaml(monkeypatch, folder)
     (folder / "evaluator.yaml").write_text(text.replace(image_of(folder), "elsewhere/other:1"))
     verdict, steps = check(folder, local=True)
     assert verdict == "not ready"
-    assert f"c3-scaffold compile {folder}" in step(steps, "image").detail
+    # The first step compares every generated file with what experiment.yaml gives, so it catches this.
+    assert "evaluator.yaml" in steps[0].detail and f"c3-scaffold compile {folder}" in steps[0].detail
     assert fake.ran("docker") == []
 
 
@@ -492,9 +493,12 @@ def test_circle_packing_end_to_end(built, tmp_path, capsys):
 @pytest.mark.c3
 def test_wrong_adapter_is_caught(built, tmp_path):
     out = copy_of(built, tmp_path)
-    config = json.loads((out / "judge" / "config.json").read_text())
-    config["direction"] = "lower"
-    (out / "judge" / "config.json").write_text(json.dumps(config, indent=2))
+    # judge/config.json is a generated file, which check's first step compares, so the adapter's code is broken
+    # instead: it reads every metric as lower-is-better.
+    common = (out / "judge" / "common.py").read_text()
+    assert common.count('config["direction"] == "higher"') == 2
+    (out / "judge" / "common.py").write_text(common.replace('config["direction"] == "higher"',
+                                                            'config["direction"] == "lower"'))
     verdict, steps = check(out, local=True)
     detail = step(steps, "score").detail
     print(detail)
