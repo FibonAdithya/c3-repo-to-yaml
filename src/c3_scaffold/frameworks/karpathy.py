@@ -8,8 +8,8 @@ import tomllib
 from typing import Callable
 
 from c3_scaffold.deps import HOME, dockerfile
-from c3_scaffold.frameworks import (COMMON_REQUIRED, KEY, UNRESOLVED, Framework, RepoRun, plain_image, problem_value,
-                                     value)
+from c3_scaffold.frameworks import (COMMON_REQUIRED, KEY, UNRESOLVED, Framework, RepoRun, editable_from_original,
+                                     plain_image, problem_value, value)
 from c3_scaffold.model import Experiment, ExperimentError
 from c3_scaffold.readers.karpathy import adapter_command, read_karpathy
 
@@ -124,4 +124,4 @@ FRAMEWORK = Framework(
     name="karpathy", adapter="karpathy_entry.py", read=read_karpathy, layout=_karpathy_layout,
     judge_config=_karpathy_config, image=_karpathy_image, header=_karpathy_header, repo_run=_karpathy_command,
     report_notes=_karpathy_notes,
-    required=COMMON_REQUIRED + ("run_command",))
+    starter_files=editable_from_original, required=COMMON_REQUIRED + ("run_command",))

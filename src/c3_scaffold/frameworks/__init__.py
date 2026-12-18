@@ -3,6 +3,7 @@
 `writer`, `check` and `report` look a framework up here by the name that `readers.detect` gave it. The helpers above
 the registry import no framework module, so that each framework module can import them.
 """
+import posixpath
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -46,6 +47,25 @@ class Files:
         return sorted(self._names())
 
 
+def editable_from_original(e: Experiment, out: Path, original: Files) -> dict[str, bytes]:
+    """For a framework whose judge/original/ holds the whole task folder: the files of each editable path that
+    starter/ of `out` lacks, from judge/original/, by path relative to starter/. compile adds them, so an editable
+    path settled by hand reaches the agents."""
+    f = e.problem.get("editable")
+    if f is None or f.status == "unresolved" or not isinstance(f.value, list):
+        return {}
+    added: dict[str, bytes] = {}
+    for path in f.value:
+        norm = posixpath.normpath(str(path))
+        if (out / "starter" / norm).exists():
+            continue
+        for name in original.names():
+            data = original(name) if name == norm or name.startswith(norm + "/") else None
+            if data is not None:
+                added[name] = data
+    return added
+
+
 @dataclass
 class RepoRun:
     """The container command that prints the repo's own score on the starter, and how to run it."""
@@ -75,6 +95,8 @@ class Framework:
     compile_check: Callable[[Experiment, Path], None] = lambda e, out: None
     # Where the files hidden from agents are, for REPORT.md's warning that they are not fully hidden on c3.
     private_folder: str = "judge/original/"
+    # compile: files to add to starter/ (by path relative to it) for editable paths that starter/ of the folder lacks.
+    starter_files: Callable[[Experiment, Path, Files], dict[str, bytes]] = lambda e, out, original: {}
     # The problem fields that every experiment.yaml of the framework has; model.load refuses a file without one.
     required: tuple[str, ...] = ()
 

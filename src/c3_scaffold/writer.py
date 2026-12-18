@@ -240,18 +240,21 @@ def write_folder(e: Experiment, root: Path, out: Path, *, force: bool = False) -
     return left_out
 
 
-def _check_editable_present(e: Experiment, out: Path) -> None:
-    """compile copies no repo files, so every editable path must already be in starter/ and in judge/original/."""
+def _check_editable_present(e: Experiment, out: Path, added: dict[str, bytes]) -> None:
+    """compile copies no repo files except the editable files that the framework adds to starter/ from
+    judge/original/ (`added`), so every editable path must be in starter/ or `added`, and in judge/original/."""
     editable = e.problem.get("editable")
     if editable is None or editable.status == "unresolved" or not isinstance(editable.value, list):
         return
     for path in editable.value:
         norm = posixpath.normpath(str(path))
-        missing = [where for where in ("starter", "judge/original") if not (out / where / norm).exists()]
+        in_added = any(k == norm or k.startswith(norm + "/") for k in added)
+        missing = [where for where in ("starter", "judge/original")
+                   if not (out / where / norm).exists() and not (where == "starter" and in_added)]
         if missing:
             raise ExperimentError(f"the editable path {path} is not in {' or '.join(f'{m}/' for m in missing)} of "
-                                  f"{out}; compile copies no repo files, so run c3-scaffold on the repo again. "
-                                  "Nothing was changed.")
+                                  f"{out}; compile copies an editable path into starter/ only from judge/original/, "
+                                  "so run c3-scaffold on the repo again. Nothing was changed.")
 
 
 def _read_original(out: Path, name: str) -> bytes | None:
@@ -279,19 +282,24 @@ def regenerate(out: Path) -> dict[str, bytes | None]:
 
 def compile_folder(out: Path) -> Experiment:
     """Regenerate swarm.yaml, evaluator.yaml, judge/config.json, recent.py, image/, starter/TASK.md and REPORT.md from
-    the folder's experiment.yaml. judge/original/, judge/entry.py and the rest of starter/ are left as they are. experiment.yaml is saved again
-    only when the image's name or status changed, with that one field updated."""
+    the folder's experiment.yaml, and add to starter/ the editable files that the framework takes from judge/original/
+    (Framework.starter_files). judge/original/, judge/entry.py and the rest of starter/ are left as they are.
+    experiment.yaml is saved again only when the image's name or status changed, with that one field updated."""
     out = Path(out).absolute()
     e = load(out / EXPERIMENT)
-    if e.framework in frameworks.FRAMEWORKS:
-        frameworks.get(e.framework).compile_check(e, out)
-    _check_editable_present(e, out)
-    stored = e.problem.get("image")
     original = frameworks.Files(lambda name: _read_original(out, name), lambda: _original_names(out))
+    added: dict[str, bytes] = {}
+    if e.framework in frameworks.FRAMEWORKS:
+        kind = frameworks.get(e.framework)
+        kind.compile_check(e, out)
+        added = kind.starter_files(e, out, original)
+    _check_editable_present(e, out, added)
+    stored = e.problem.get("image")
     generated, image_files = _generate(e, out, original)   # raises before writing
     image = e.problem["image"]
     if stored is None or (stored.value, stored.status) != (image.value, image.status):
         save(e, out / EXPERIMENT)                       # _generate changes no other field of e
+    _write(out / "starter", added)
     for name, data in generated.items():
         if data is None:
             (out / name).unlink(missing_ok=True)
