@@ -124,7 +124,8 @@ def _mapping_or_list(r: _Reader, key: str, kind: type, default: Any) -> Field:
     return field(v, "read", r.doc.source(key))
 
 
-PRIVATE_FIX = ("Correct grader.private in the repo's task.yaml so that every entry is a path inside the task folder, "
+PRIVATE_FIX = ("Correct grader.private in the repo's task.yaml so that every entry is a file or folder inside the task "
+               "folder, "
                f"then {RESCAFFOLD}. Editing experiment.yaml cannot settle this, "
                "because compile has no repo to copy from. Until then the workspace is not written, because we cannot "
                "tell which of its files are private.")
@@ -152,18 +153,22 @@ def _private(r: _Reader) -> Field:
     if outside:
         return unresolved(f"grader.private names {', '.join(map(repr, outside))} at {where}, which is not inside the "
                           f"task folder; we copy private files only from below it. {PRIVATE_FIX}", candidates=inside)
-    f = field(v, "read", where)
-    missing = [entry for entry in v if not (r.task_dir / entry).exists()]
-    if missing:             # CORAL skips a missing private path
-        f.why = f"not in the repo: {', '.join(missing)}"
-    return f
+    missing = [entry for entry in v if not os.path.lexists(r.task_dir / entry)]
+    if missing:
+        # CORAL skips a missing private path. A misspelling or a pattern names nothing, so the files it was meant to
+        # hide would go to the starter.
+        return unresolved(f"grader.private names {', '.join(map(repr, missing))} at {where}, which names no file or "
+                          "folder in the task folder; a misspelling or a pattern would leave the files it was meant "
+                          f"to hide in the starter. {PRIVATE_FIX}", candidates=inside)
+    return field(v, "read", where)
 
 
 def _private_absent(r: _Reader, private: Field) -> Field | None:
     """The grader.private entries of which judge/private/ will hold nothing, decided by the writer's own walk of the
-    task folder (collect.collect): the repo has no such path, the entry lies below a folder the writer never enters
-    (a dropped or credential folder, a symbolic link), or the writer leaves out every file of it. compile allows
-    exactly these to be absent from judge/private/. The why names the reason for each entry."""
+    task folder (collect.collect): the entry lies below a folder the writer never enters (a dropped or credential
+    folder, a symbolic link), or the writer leaves out every file of it. (An entry that names nothing makes `private`
+    unresolved, so it never gets here.) compile allows exactly these to be absent from judge/private/. The why names
+    the reason for each entry."""
     if private.status == "unresolved" or not private.value:
         return None
     kept, left = collect(r.task_dir, r.root)
@@ -175,8 +180,7 @@ def _private_absent(r: _Reader, private: Field) -> Field | None:
             continue
         shown = rel(r.task_dir / norm, r.root)
         above = next(((p, why) for p, why in left_paths if shown == p or shown.startswith(p + "/")), None)
-        reasons[entry] = ("not in the repo" if not os.path.lexists(r.task_dir / norm) else
-                          f"it lies at or below {above[0]}, {above[1]}" if above is not None else
+        reasons[entry] = (f"it lies at or below {above[0]}, {above[1]}" if above is not None else
                           "every file of it is left out (see Files left out)")
     if not reasons:
         return None

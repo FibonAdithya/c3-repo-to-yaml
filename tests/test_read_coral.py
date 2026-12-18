@@ -55,7 +55,9 @@ def test_mnist():
     assert e.loop["agents"].source == "examples/mnist/task.yaml:47"
     assert (e.problem["timeout_seconds"].value, e.problem["timeout_seconds"].status) == (300, "read")
     assert (e.problem["direction"].value, e.problem["direction"].status) == ("higher", "read")
-    assert (e.problem["private"].value, e.problem["private"].status) == (["taskdata"], "read")
+    # The fixture has no taskdata/ (its files are binary in the real repo), so the entry names nothing here and
+    # private is unresolved; test_coral_private.py covers it.
+    assert (e.problem["private"].status, e.problem["private"].candidates) == ("unresolved", ["taskdata"])
     assert {"agents.model", "agents.runtime", "run.session", "workspace.results_dir"} <= set(dropped_names(e))
     # ./mnist/repo exists nowhere, so the workspace is seed/ alone
     workspace = e.problem["workspace"]
@@ -478,8 +480,10 @@ def test_private_files_never_reach_the_starter_from_a_workspace_above(tmp_path, 
 def test_the_layout_refuses_a_private_file_that_reaches_the_starter():
     from c3_scaffold.frameworks import coral as coral_framework
     from c3_scaffold.model import ExperimentError
+    from c3_scaffold.model import Field
     e = fixture(MNIST)
     e.problem["workspace"].value = ["."]
+    e.problem["private"] = Field(["taskdata"], "read")      # the bare fixture has no taskdata/, so it is set here
     with pytest.raises(ExperimentError, match="taskdata/answers.txt"):
         coral_framework._check_starter(e, {"repo/taskdata/answers.txt": "taskdata/answers.txt"})
 
@@ -636,12 +640,14 @@ def test_hand_settled_private_keeping_old_candidates_gets_the_private_message(tm
     assert "judge/private/" in err and "editable path" not in err, err
 
 
-def test_a_private_entry_the_repo_does_not_have_compiles(tmp_path):
+def test_a_private_entry_the_repo_does_not_have_is_unresolved(tmp_path):
+    # Final review, issue 6: an entry that names nothing may be a misspelling of what it was meant to hide.
     root, _ = make_task(tmp_path, BASE + "  private:\n    - nothere\n")
     out = tmp_path / "out"
-    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
-    assert load(out / "experiment.yaml").problem["private_absent"].value == ["nothere"]
-    assert main(["compile", str(out)]) == 0
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    private = load(out / "experiment.yaml").problem["private"]
+    assert private.status == "unresolved" and "'nothere'" in private.why
+    assert under(out, "starter/repo") == []
 
 
 def test_first_report_line_names_the_rescaffold_only_when_a_point_needs_it(tmp_path):

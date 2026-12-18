@@ -222,12 +222,14 @@ def _coral_notes(e: Experiment) -> list[str]:
     notes = []
     private = _list(e, "private")
     if private:
-        notes.append(f"grader.private ({', '.join(private)}) is copied to judge/private/ and not given to agents.")
         absent = e.problem.get("private_absent")
         shown = [p for p in _list(e, "private_absent") if p in private]
+        copied = [p for p in private if p not in shown]
+        if copied:
+            notes.append(f"grader.private ({', '.join(copied)}) is copied to judge/private/ and not given to agents.")
         if shown:
             notes.append(f"judge/private/ holds nothing of {', '.join(shown)} ({absent.why}), so the grader may fail "
-                         "without it.")
+                         "without it; agents do not get those files either.")
     workspace, secret = _lost(e, _list(e, "workspace")), _lost(e, private)
     if workspace:
         notes.append(f"Files of the workspace were left out: {', '.join(workspace)}. Agents and the evaluator do not "
