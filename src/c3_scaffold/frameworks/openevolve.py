@@ -6,7 +6,7 @@ from typing import Callable
 from c3_scaffold.frameworks import (COMMON_REQUIRED, KEY, Framework, RepoRun, editable_from_original, plain_image,
                                      problem_value, value)
 from c3_scaffold.model import Experiment
-from c3_scaffold.readers.openevolve import read_openevolve
+from c3_scaffold.readers.openevolve import CASCADE, CASCADE_WHY, read_openevolve
 
 
 def _openevolve_layout(e: Experiment, task_files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, bytes]]:
@@ -55,7 +55,8 @@ CASCADE_GAP = ("The evaluator defines evaluate_stage1 and the config does not se
 
 
 def _openevolve_notes(e: Experiment) -> list[str]:
-    cascade = any(d.get("name") == "evaluator.cascade_evaluation" for d in e.dropped)
+    # The reader records the cascade with its own why; a cascade_evaluation set without stages is dropped otherwise.
+    cascade = any(d.get("name") == CASCADE and str(d.get("why", "")).startswith(CASCADE_WHY) for d in e.dropped)
     return [SAME_PROCESS_GAP, *([CASCADE_GAP] if cascade else [])]
 
 

@@ -105,7 +105,9 @@ def openevolve_task(tmp_path: Path, evaluator: str, config: str) -> Path:
 def test_cascade_evaluation_is_named_when_openevolve_would_use_the_stages(tmp_path):
     for case, (evaluator, config, named) in {
             "default": (STAGES, "", True), "true": (STAGES, "evaluator:\n  cascade_evaluation: true\n", True),
-            "false": (STAGES, "evaluator:\n  cascade_evaluation: false\n", False), "no stages": (PLAIN, "", False)}.items():
+            "false": (STAGES, "evaluator:\n  cascade_evaluation: false\n", False), "no stages": (PLAIN, "", False),
+            "no stages but true": (PLAIN, "evaluator:\n  cascade_evaluation: true\n", False),
+            "no stages and false": (PLAIN, "evaluator:\n  cascade_evaluation: false\n", False)}.items():
         text = gaps(openevolve_task(tmp_path / case.replace(" ", "_"), evaluator, config))
         assert ("evaluate_stage1" in text and "cascade_evaluation" in text) is named, (case, text)
 
