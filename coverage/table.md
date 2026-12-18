@@ -1,11 +1,21 @@
 # Coverage of the rules over real repos
 
-We ran `uv run c3-scaffold coverage coverage/repos.txt --cache <cache folder> --records coverage/records.json` on
-2026-12-18. The rules are those of commit `a11a77e`, the last change to a rule; the commit that adds the coverage
-command changes the readers only in that Python's warnings about a repo's code are no longer printed. The first run,
-with an empty cache, took 106 s. A run from the filled cache takes 81 s. Most of that is spent on the three repos that
-hit the 60-second fetch limit every time: the same run with those three lines removed from a copy of the list took
-13 s. We regenerate the tables below without fetching with
+We first ran `uv run c3-scaffold coverage coverage/repos.txt --cache <cache folder> --records coverage/records.json`
+on 2026-12-18 with the rules of commit `a11a77e`. The first run, with an empty cache, took 106 s, and a run from the
+filled cache took 81 s, most of it on the three repos that hit the 60-second fetch limit.
+
+We ran it again on 2026-12-18 from the same cache, after the final review's fixes (commit `8787c7b`). It took 80 s
+(MEASURED with `time`). Two records changed, and the tables below are from that run:
+
+- CORAL's `examples/stanford_covid_vaccine` now has `problem.data` unresolved. Its `seed/data/train.json` is
+  11,445,889 bytes, more than the 10 MB that c3 uploads for the whole swarm. We now leave such a file out without
+  reading it, so the data rule reports it; before, we copied it, and only the upload check of a written folder would
+  have refused it.
+- `Imbernoulli/MLS-Bench` was fetched within the 60-second limit this time, so it moved from "failed to fetch" to
+  "nothing recognised": its sample path `src/openevolve` is a copy of OpenEvolve's own module, which is not a task.
+  That repo is now in the cache, so later runs from the cache give the same record.
+
+We regenerate the tables below without fetching with
 `uv run c3-scaffold coverage --from-records coverage/records.json`.
 
 These numbers come from the final rules, so they replace the rough numbers in the spec's "What we measured". Where
@@ -99,7 +109,7 @@ Each row counts the candidates read, by the status of one field; `absent` counts
 | problem.grader_package | 379 | 2 | 0 | 0 | 11 |
 | problem.grader_args | 392 | 0 | 0 | 0 | 0 |
 | problem.task_name | 392 | 0 | 0 | 0 | 0 |
-| problem.data | 0 | 0 | 0 | 7 | 385 |
+| problem.data | 0 | 0 | 0 | 8 | 384 |
 | problem.hardware | 0 | 0 | 7 | 0 | 385 |
 | problem.private_absent | 1 | 0 | 0 | 0 | 391 |
 | loop.agents | 390 | 0 | 2 | 0 | 0 |
@@ -232,7 +242,7 @@ Each row counts the candidates read, by the status of one field; `absent` counts
 
 | repos listed | failed to fetch | nothing recognised | candidates | refused by the reader |
 | --- | ---: | ---: | ---: | ---: |
-| 21 | 3 | 8 | 10 | 0 |
+| 21 | 2 | 9 | 10 | 0 |
 
 ### openevolve: 10 candidates read
 
@@ -296,10 +306,10 @@ above replace them.
 - **Third-party OpenEvolve repos.** The spec found a standard evaluator / loop settings beside it / a dependency file
   in 13 / 10 / 3 of 21 repos. We now get a candidate in 10 of 21; of those 10, 9 have an OpenEvolve config in the task
   folder or its `configs/` folder, and 2 have `problem.dependencies` read from a dependency file. We get a candidate
-  in only 10 of 21 because three repos did not fetch within 60 seconds, and in eight the sample's folder holds nothing
+  in only 10 of 21 because two repos did not fetch within 60 seconds, and in nine the sample's folder holds nothing
   that `detect` recognises. `detect` needs a file named `evaluator.py` with a top-level `evaluate` that takes at most
-  one argument, and beside it a config with `max_iterations` or a Python file that imports OpenEvolve. Four of the
-  eight sample paths are OpenEvolve's own module `openevolve/evaluator.py` (the framework's `Evaluator` class) inside
+  one argument, and beside it a config with `max_iterations` or a Python file that imports OpenEvolve. Five of the
+  nine sample paths are OpenEvolve's own module `openevolve/evaluator.py` (the framework's `Evaluator` class) inside
   a copy of the framework, which is not a task. Two put `evaluate` in a file with another name, and the other two hold
   no top-level `evaluate`.
 - **OpenEvolve's own examples.** The spec found the evaluator, loop settings, timeout and prompt in 45 of 45. We read
