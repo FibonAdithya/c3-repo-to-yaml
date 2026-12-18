@@ -204,11 +204,19 @@ def _workspace(r: _Reader) -> Field:
     if not isinstance(path, str) or not path:
         return unresolved(f"workspace.repo_path is {raw!r} at {r.doc.source('workspace.repo_path')}, not a path")
     root = r.root.resolve()
+    source = r.doc.source("workspace.repo_path")
+    outside = (f"workspace.repo_path {path} at {source} is {{}}, outside the repo. CORAL would build the workspace "
+               "from it with seed/ on top, and we copy files only from inside the repo. Point repo_path at a folder "
+               f"inside the repo in task.yaml, then {RESCAFFOLD}.")
+    if posixpath.isabs(path) or Path(path).is_absolute():
+        return unresolved(outside.format("an absolute path"))
     found, where = None, None
     folder = r.task_dir.resolve()
     while True:     # CORAL resolves repo_path from where `coral start` runs: the task folder or a folder above it
         candidate = (folder / path).resolve()
-        if candidate.is_dir() and candidate.is_relative_to(root):
+        if candidate.is_dir() and not candidate.is_relative_to(root):
+            return unresolved(outside.format(f"the folder {candidate} from {rel(folder, root)}"))
+        if candidate.is_dir():
             found, where = candidate, folder
             break
         if folder == root or not folder.is_relative_to(root):
@@ -233,7 +241,7 @@ def _workspace(r: _Reader) -> Field:
     else:
         why = (f"workspace.repo_path {path} exists neither in the task folder nor in any folder above it up to the repo "
                "root, so the workspace is seed/ beside task.yaml, which CORAL copies into the workspace")
-    status, source = ("default", "") if raw is MISSING else ("read", r.doc.source("workspace.repo_path"))
+    status, source = ("default", "") if raw is MISSING else ("read", source)
     return field(parts, status, source, why)
 
 

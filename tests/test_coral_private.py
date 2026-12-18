@@ -57,3 +57,55 @@ def test_mnist_with_a_text_private_file_says_it_is_copied(tmp_path):
     report = " ".join((out / "REPORT.md").read_text().split())
     assert "grader.private (taskdata) is copied to judge/private/" in report
     assert "holds nothing of taskdata" not in report
+
+
+# --- Issue 5: a workspace.repo_path outside the repo ---------------------------------------------------------------
+
+def repo_with_seed(tmp_path: Path, repo_path: str) -> tuple[Path, Path]:
+    root = tmp_path / "repo"
+    task = root / "task"
+    (task / "seed").mkdir(parents=True)
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    (task / "task.yaml").write_text(BASE + f"workspace:\n  repo_path: {repo_path}\n")
+    return root, tmp_path / "out"
+
+
+def outside_folder(tmp_path: Path) -> Path:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "big_project.py").write_text("PROJECT = 1\n")
+    return elsewhere
+
+
+def test_an_absolute_repo_path_outside_the_repo_is_unresolved(tmp_path):
+    """The reviewer's probe: CORAL would use that folder with seed/ on top; we wrote seed/ alone, with status read."""
+    elsewhere = outside_folder(tmp_path)
+    root, out = repo_with_seed(tmp_path, str(elsewhere))
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    workspace = load(out / "experiment.yaml").problem["workspace"]
+    assert workspace.status == "unresolved" and "outside the repo" in workspace.why and RESCAFFOLD in workspace.why
+    assert files(out / "starter") == ["TASK.md"]
+
+
+def test_an_absolute_repo_path_that_does_not_exist_is_unresolved(tmp_path):
+    root, out = repo_with_seed(tmp_path, "/no/such/folder")
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    workspace = load(out / "experiment.yaml").problem["workspace"]
+    assert workspace.status == "unresolved" and "outside the repo" in workspace.why
+
+
+def test_a_relative_repo_path_that_leaves_the_repo_is_unresolved(tmp_path):
+    outside_folder(tmp_path)
+    root, out = repo_with_seed(tmp_path, "../../elsewhere")         # from repo/task: tmp_path/elsewhere
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    workspace = load(out / "experiment.yaml").problem["workspace"]
+    assert workspace.status == "unresolved" and "outside the repo" in workspace.why
+    assert files(out / "starter") == ["TASK.md"]
+
+
+def test_a_relative_repo_path_that_exists_nowhere_falls_back_to_seed(tmp_path):
+    root, out = repo_with_seed(tmp_path, "./no/such/folder")
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    workspace = load(out / "experiment.yaml").problem["workspace"]
+    assert (workspace.value, workspace.status) == (["seed"], "read")
+    assert files(out / "starter") == ["TASK.md", "repo/program.py"]
