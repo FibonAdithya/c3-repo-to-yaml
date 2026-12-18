@@ -36,6 +36,9 @@ LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+")
 SENTENCE_END = re.compile(r"(?<!\be\.g)(?<!\bi\.e)[.!?](?=\s|$)")
 GREP = re.compile(r"\bgrep\b(?:\s+-[A-Za-z]+)*\s+([\"'])(.*?)\1")
 REDIRECT = re.compile(r"(?:&>|\d?>>?)\s*[^\s&|;<>`]+\.log(?=[\s;&|)`]|$)")
+# Output sent to a .log file through a pipe into `tee`. We collect such a command like a redirecting one and keep the
+# pipe in its text, so that it is unresolved: an argument list cannot hold a pipe.
+TEE_LOG = re.compile(r"\|\s*tee\s+(?:(?:-a|--append)\s+)?[^\s&|;<>`]+\.log(?=[\s;&|)`]|$)")
 STDERR_TO_STDOUT = re.compile(r"\d?>&\d")
 SOURCE_PREFIX = re.compile(r"^(?:source|\.)\s+\S+\s*&&\s*")
 LINE_LABEL = re.compile(r"^[A-Za-z][A-Za-z ]*:\s+")
@@ -190,9 +193,15 @@ def _clean_command(command: str) -> str:
     return " ".join(command.split())
 
 
+def _to_log(text: str) -> re.Match | None:
+    """The first redirection or pipe into `tee` that sends output to a `.log` file, or None."""
+    matches = [m for m in (REDIRECT.search(text), TEE_LOG.search(text)) if m is not None]
+    return min(matches, key=lambda m: m.start()) if matches else None
+
+
 def _after_log(span: str) -> str | None:
     """Why the text after the `.log` target is not a plain redirection, or None. Only `2>&1` may follow it."""
-    match = REDIRECT.search(span)
+    match = _to_log(span)
     after = span[match.end():].strip() if match else ""
     if after in ("", "2>&1"):
         return None
@@ -200,7 +209,8 @@ def _after_log(span: str) -> str | None:
 
 
 def run_commands(text: str) -> list[tuple[str, int, str | None]]:
-    """Every command whose output goes to a `.log` file, without a leading `source … &&` and the redirection, with
+    """Every command whose output goes to a `.log` file (by a redirection or a pipe into `tee`), without a leading
+    `source … &&` and the redirection (a pipe into `tee` stays, so the command is unresolved), with
     its line and why it cannot be taken as written (None when it can), in order and without repeats.
 
     A command is taken from an inline backtick span (every span of the line that redirects), from a line of a fenced
@@ -212,10 +222,10 @@ def run_commands(text: str) -> list[tuple[str, int, str | None]]:
     for number, (raw, fenced) in enumerate(zip(lines, _fenced(lines)), 1):
         continued = fenced and bool(chain)
         chain = chain + [raw.strip()] if fenced and raw.rstrip().endswith("\\") else []
-        if not REDIRECT.search(raw):
+        if _to_log(raw) is None:
             continue
         entries: list[tuple[str, str | None]] = []
-        spans = [span for span in TICKS.findall(raw) if REDIRECT.search(span)]
+        spans = [span for span in TICKS.findall(raw) if _to_log(span) is not None]
         item = LIST_ITEM.match(raw)
         if spans:
             entries = [(span, _after_log(span)) for span in spans]
@@ -315,7 +325,16 @@ RUNNABLE = ("python", "python3", "bash", "sh")    # and `uv run`: the starts the
 
 def _start_problem(command: str) -> str | None:
     args = shlex.split(command)
-    if args[:2] == ["uv", "run"] or args[0] in RUNNABLE:
+    if args[:2] == ["uv", "run"]:
+        # The adapter runs the image's Python in place of `uv run`, so only Python itself or a .py file may follow.
+        # A word starting with "-" is an option to uv run, which adapter_command refuses.
+        after = args[2] if len(args) > 2 else ""
+        if after in ("python", "python3") or after.endswith(".py") or after.startswith("-") or not after:
+            return None
+        return (f"`uv run` is followed by `{after}`, and the adapter runs only `uv run python`, `uv run python3` or "
+                "`uv run <file>.py` (it calls the image's Python in place of uv run, so another program would not "
+                "be on its path)")
+    if args[0] in RUNNABLE:
         return None
     return (f"it starts with `{args[0]}`, and the adapter does not know how to run that (it runs commands that start "
             "with python, python3, uv run, bash or sh)")

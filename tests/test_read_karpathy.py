@@ -537,3 +537,39 @@ def test_a_negated_editable_sentence_beside_the_real_one(sentence, tmp_path):
 ])
 def test_a_dash_ends_the_label_only_after_whitespace(sentence, expected):
     assert md2(sentence, "^val_bpb:")[:3] == expected
+
+
+# --- Task 8: commands that send their output to a .log file through tee -------------------------------------------
+
+def test_a_tee_command_is_collected_and_is_unresolved():
+    f = run_command("Run: `uv run train.py 2>&1 | tee run.log`\n", "program.md")
+    assert f.status == "unresolved" and f.value is None, (f.value, f.why)
+    assert "`|`" in f.why and f.candidates == ["uv run train.py | tee run.log (program.md:1)"]
+
+
+def test_a_tee_command_beside_a_redirected_command_makes_several():
+    text = ("```\nuv run prepare.py > prepare.log 2>&1\n```\n\n"
+            "Then run: `uv run train.py 2>&1 | tee -a run.log`\n")
+    f = run_command(text, "program.md")
+    assert f.status == "unresolved" and f.value is None and "several" in f.why, (f.value, f.why)
+    assert f.candidates == ["uv run prepare.py (program.md:2)", "uv run train.py | tee -a run.log (program.md:5)"]
+
+
+# --- Task 8: after `uv run` the next word must be python, python3 or a .py file -----------------------------------
+
+@pytest.mark.parametrize("text,word", [
+    ("Run: `uv run torchrun --nproc_per_node=1 train.py > run.log 2>&1`\n", "torchrun"),
+    ("Run: `uv run python3.12 train.py > run.log 2>&1`\n", "python3.12"),
+    ("Run: `uv run accelerate launch train.py > run.log 2>&1`\n", "accelerate"),
+])
+def test_uv_run_of_something_other_than_python_is_unresolved(text, word):
+    f = run_command(text, "program.md")
+    assert f.status == "unresolved" and f.value is None, (f.value, f.why)
+    assert f"`{word}`" in f.why
+
+
+@pytest.mark.parametrize("command", ["uv run python gsm8k_grpo.py", "uv run python3 train.py", "uv run train.py",
+                                     "uv run src/train.py --fast"])
+def test_uv_run_of_python_or_a_py_file_is_read(command):
+    f = run_command(f"Run: `{command} > run.log 2>&1`\n", "program.md")
+    assert (f.value, f.status) == (command, "read"), f.why
