@@ -218,8 +218,12 @@ def _lost(e: Experiment, folders: list[str]) -> list[str]:
     return lost
 
 
+READING_GAP = ("Both runs of `check` build CORAL's grader section from our reading of task.yaml, so an error in that "
+               "reading would change both scores, and the comparison would not show it.")
+
+
 def _coral_notes(e: Experiment) -> list[str]:
-    notes = []
+    notes = [READING_GAP]
     private = _list(e, "private")
     if private:
         absent = e.problem.get("private_absent")

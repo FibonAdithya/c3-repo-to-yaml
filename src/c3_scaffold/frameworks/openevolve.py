@@ -46,6 +46,19 @@ print(json.dumps({"%s": score}))
 """ % KEY
 
 
+SAME_PROCESS_GAP = ("On c3, submitted code runs as the same user as the judge, so an evaluator that imports the "
+                    "submitted program in its own process lets that program write the result.")
+CASCADE_GAP = ("The evaluator defines evaluate_stage1 and the config does not set evaluator.cascade_evaluation to "
+               "false, so OpenEvolve would score a program through evaluate_stage1 and its later stages, while the "
+               "generated evaluator and both runs of `check` call evaluate(). Compare evaluate() with the stages "
+               "before a paid run.")
+
+
+def _openevolve_notes(e: Experiment) -> list[str]:
+    cascade = any(d.get("name") == "evaluator.cascade_evaluation" for d in e.dropped)
+    return [SAME_PROCESS_GAP, *([CASCADE_GAP] if cascade else [])]
+
+
 def _openevolve_command(e: Experiment) -> RepoRun:
     return RepoRun(["python", "-c", OPENEVOLVE_SCORE,
                     posixpath.join("/home/job/original", str(problem_value(e, "evaluator"))),
@@ -56,5 +69,5 @@ def _openevolve_command(e: Experiment) -> RepoRun:
 FRAMEWORK = Framework(
     name="openevolve", adapter="openevolve_entry.py", read=read_openevolve, layout=_openevolve_layout,
     judge_config=_openevolve_config, image=plain_image, header=lambda e: "", repo_run=_openevolve_command,
-    report_notes=lambda e: [],
+    report_notes=_openevolve_notes,
     starter_files=editable_from_original, required=COMMON_REQUIRED + ("evaluator", "private"))

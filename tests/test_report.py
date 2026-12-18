@@ -77,3 +77,50 @@ def test_check_local_says_image_not_pushed_only_for_an_image_of_our_own(tmp_path
     assert main([*CP_ARGS, "-o", str(built), "--image-repo", IMAGE_REPO]) == 0
     install(monkeypatch, Fake())
     assert check(built, local=True)[0] == "ready, image not pushed"
+
+
+# --- Issue 10: the known gaps each framework's report states -------------------------------------------------------
+
+STAGES = ("def evaluate(program_path):\n    return {'combined_score': 1.0}\n\n"
+          "def evaluate_stage1(program_path):\n    return {'combined_score': 0.5}\n")
+PLAIN = "def evaluate(program_path):\n    return {'combined_score': 1.0}\n"
+
+
+def gaps(out: Path) -> str:
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    return " ".join(text[text.index("## Known gaps"):text.index("## Next steps")].split())
+
+
+def openevolve_task(tmp_path: Path, evaluator: str, config: str) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    (repo / "evaluator.py").write_text(evaluator)
+    (repo / "initial_program.py").write_text("x = 1\n")
+    (repo / "config.yaml").write_text("max_iterations: 10\nprompt:\n  system_message: Go.\n" + config)
+    out = tmp_path / "out"
+    assert main([str(repo), "-o", str(out)]) == 0
+    return out
+
+
+def test_cascade_evaluation_is_named_when_openevolve_would_use_the_stages(tmp_path):
+    for case, (evaluator, config, named) in {
+            "default": (STAGES, "", True), "true": (STAGES, "evaluator:\n  cascade_evaluation: true\n", True),
+            "false": (STAGES, "evaluator:\n  cascade_evaluation: false\n", False), "no stages": (PLAIN, "", False)}.items():
+        text = gaps(openevolve_task(tmp_path / case.replace(" ", "_"), evaluator, config))
+        assert ("evaluate_stage1" in text and "cascade_evaluation" in text) is named, (case, text)
+
+
+def test_circle_packing_report_names_the_cascade_and_the_same_process_gap(tmp_path):
+    out = tmp_path / "out"
+    assert main([*CP_ARGS, "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    text = gaps(out)
+    assert "evaluate_stage1" in text and "evaluate()" in text
+    assert "imports the submitted program" in text and "write the result" in text
+
+
+def test_coral_report_says_both_runs_use_our_reading_of_task_yaml(tmp_path):
+    out = tmp_path / "out"
+    assert main([str(FIXTURES / "coral"), "--task", "examples/circle_packing", "-o", str(out),
+                 "--image-repo", IMAGE_REPO]) == 0
+    text = gaps(out)
+    assert "our reading of task.yaml" in text and "both" in text

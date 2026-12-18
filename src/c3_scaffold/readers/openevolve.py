@@ -95,6 +95,26 @@ def _metric_and_evaluator(root: Path, task_dir: Path) -> tuple[Field, Field]:
                       "choose one of the metric names", candidates), evaluator
 
 
+CASCADE = "evaluator.cascade_evaluation"
+CASCADE_WHY = ("the evaluator defines evaluate_stage1, so OpenEvolve scores a program through its stages "
+               "(openevolve/evaluator.py); our adapter and check call evaluate() only")
+
+
+def _cascade(task_dir: Path, cfg: _Config, dropped: list[dict]) -> None:
+    """Record in `dropped` that OpenEvolve would score through evaluate_stage1 and the later stages: the evaluator
+    defines evaluate_stage1 (found with ast) and the config does not set cascade_evaluation to false, whose default in
+    OpenEvolve is true. A config that does not load counts as not setting it."""
+    tree, _ = parse_python(task_dir / "evaluator.py")
+    if tree is None or not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "evaluate_stage1"
+                               for n in tree.body):
+        return
+    value = MISSING if cfg.error else cfg.get(CASCADE)
+    if value is False:
+        return
+    dropped.append({"name": CASCADE, "value": True if value is MISSING else value,
+                    "why": CASCADE_WHY + ("; true is OpenEvolve's default" if value is MISSING else "")})
+
+
 def _hardware(root: Path, task_dir: Path, files: list[str]) -> Field | None:
     for name in files:
         text, _ = read_text(task_dir / name)
@@ -265,6 +285,7 @@ def read_openevolve(root: Path, c: Candidate, config: Path | None) -> Experiment
                 f"({groups.status}): OpenEvolve migrates when an island has advanced that many generations, "
                 "while c3 counts the scores of all islands")
     settings["model"] = _model(cfg, dropped)
+    _cascade(task_dir, cfg, dropped)
 
     used_names = {d["name"] for d in dropped}
     for name, value in cfg.unused():
