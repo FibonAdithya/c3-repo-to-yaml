@@ -215,7 +215,8 @@ def _image(e: Experiment, spec: dict, folder: Path, local: bool) -> Step:
     if local:
         ran = run_command(["docker", "image", "inspect", str(image)], DOCKER_SECONDS)
         if ran.code == 0:
-            return Step(STEPS[3], True, f"{image} is on this machine; it still has to be pushed")
+            push = "; it still has to be pushed" if report.builds_image(e) else ""
+            return Step(STEPS[3], True, f"{image} is on this machine{push}")
         how = (f"docker build -t {image} {folder}/image" if (folder / "image" / "Dockerfile").is_file()
                else f"docker pull {image}")
         return Step(STEPS[3], False, f"{image} is not on this machine; get it with `{how}`")
@@ -303,7 +304,7 @@ def _score(e: Experiment, spec: dict, folder: Path, local: bool, gpu: bool) -> t
 
 def _run_steps(e: Experiment, spec: dict, folder: Path, local: bool) -> tuple[list[Step], list[str]]:
     """The steps up to and including the first that fails, and the verdict's qualifiers."""
-    qualifiers = ["image not pushed"] if local else []
+    qualifiers = ["image not pushed"] if local and report.builds_image(e) else []
     steps = [_unresolved(e, folder)]
     if steps[-1].ok is False:
         return steps, qualifiers

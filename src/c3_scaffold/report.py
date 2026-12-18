@@ -82,6 +82,13 @@ def _table(rows: list[tuple[str, str, str]], header: tuple[str, str, str]) -> li
     return lines
 
 
+def builds_image(e: Experiment) -> bool:
+    """True when the evaluator's image is our own, built from image/ and named under --image-repo, so the user has to
+    build and push it. An image the user named is used as given, and python:3.12 is pulled as it is."""
+    image = e.problem.get("image")
+    return image is not None and image.status == "inferred"
+
+
 def _next_steps(e: Experiment, out: Path, files_in: Path, ready: bool, rescaffold: bool) -> list[str]:
     """For a folder that is not ready the list ends at settling its points, so it names no command that starts a run:
     c3's dry run accepts placeholder values such as `UNRESOLVED`, so it would not stop the user."""
@@ -93,9 +100,15 @@ def _next_steps(e: Experiment, out: Path, files_in: Path, ready: bool, rescaffol
                      "REPORT.md then gives the steps up to the run.")
         return [f"{i}. {s}" for i, s in enumerate(steps, 1)]
     image = e.problem.get("image")
-    if (Path(files_in) / "image" / "Dockerfile").is_file() and image is not None and image.status != "unresolved":
+    if builds_image(e) and (Path(files_in) / "image" / "Dockerfile").is_file():
         steps.append(f"Build and push the image:\n\n    docker build -t {image.value} {out}/image\n"
                      f"    docker push {image.value}\n")
+    elif image is not None and image.status == "read":
+        deps = e.problem.get("dependencies")
+        listed = deps.value if deps is not None and deps.status != "unresolved" and isinstance(deps.value, list) else []
+        steps.append(f"We use the image {image.value} as given (problem.image) and build nothing. "
+                     + (f"It must hold the dependencies listed in problem.dependencies: {', '.join(listed)}."
+                        if listed else "It must hold everything the evaluator imports."))
     steps.append("Optionally, take a quick look with c3's dry run. It checks the file's structure only and accepts "
                  "placeholder values, so it is weaker than `c3-scaffold check` in the next step:\n\n"
                  f"    cd {out} && c3 swarm start swarm.yaml --dry-run\n")
