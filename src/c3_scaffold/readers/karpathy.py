@@ -342,6 +342,14 @@ def _start_problem(command: str) -> str | None:
             "with python, python3, uv run, bash or sh)")
 
 
+def hand_command_problem(command: str) -> str | None:
+    """Why the evaluator cannot run a run command set by hand in experiment.yaml, by the reader's own rules, or None."""
+    problem = command_problem(command) or _start_problem(command)
+    if problem is None and adapter_command(command, project=True) is None:
+        problem = "it passes options to uv run"
+    return problem
+
+
 def run_command(text: str, name: str) -> Field:
     found = run_commands(text)
     candidates = [f"{command} ({name}:{line})" for command, line, _ in found]

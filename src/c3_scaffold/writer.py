@@ -38,8 +38,8 @@ Where it disagrees with this header, follow this header.
       swarm submit {submit} "what you changed"
 
 - Only a submitted change is scored.{scoring}
-{runs}- The swarm keeps the results table and reverts changes that are not kept, so skip every step below about git
-  (commits, branches, resets) and about `results.tsv`.
+{runs}- {kept}
+  so skip every step below about git (commits, branches, resets) and about `results.tsv`.
 
 ---
 
@@ -59,6 +59,16 @@ def function_timeout(seconds: int) -> str:
     return f"{math.ceil((seconds + 120) / 60)}m"
 
 
+# What the swarm does with a change, by the `start_from` block (which decides `keep`; blocks.conflicts).
+KEPT = {
+    "last_kept": "The swarm keeps the results table and reverts changes that are not kept,",
+    "own_code": "The swarm keeps the results table, and nothing is reverted: your workspace keeps every change,",
+    "archive_sample": "The swarm keeps the results table, and at the start of each turn your workspace is replaced by a "
+                      "program sampled from the archive,",
+}
+KEPT_UNKNOWN = "The swarm keeps the results table,"
+
+
 def task_header(e: Experiment) -> str:
     editable = e.problem.get("editable")
     paths = _value(editable)
@@ -70,7 +80,8 @@ def task_header(e: Experiment) -> str:
     return TASK_HEADER.format(
         name=e.name, repo=e.source.get("repo", ""), task=e.source.get("task", "."),
         editable=", ".join(f"`{p}`" for p in paths) if isinstance(paths, list) else paths,
-        submit=_value(e.problem.get("submit")), scoring=scoring, runs=kind.header(e) if kind else "")
+        submit=_value(e.problem.get("submit")), scoring=scoring, runs=kind.header(e) if kind else "",
+        kept=KEPT.get(_value(e.loop.get("start_from")), KEPT_UNKNOWN))
 
 
 # --- Generated files ------------------------------------------------------------------------------------------------

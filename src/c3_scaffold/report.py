@@ -18,6 +18,9 @@ NOT_READY_RESCAFFOLD = ("Not ready: settle the points under \"To settle\". For t
                         + "; for the others, run `c3-scaffold compile {folder}`.")
 PRIVATE_GAP = ("On c3, submitted code runs as the same user as the judge and its network is not cut off, so the files "
                "in {folder} are not fully hidden from a submission.")
+REGISTRY = ("c3's docs state that a job uses a public image on Docker Hub or ghcr.io unless c3 has registered a "
+            "credential for the registry, so push to a public repository there. We have not tested this for the "
+            "image of a swarm's Function.")
 SECTION_TITLES = {"read": ("Read from the repo", "source"), "inferred": ("Inferred", "evidence"),
                   "default": ("Defaults", "why")}
 
@@ -102,7 +105,7 @@ def _next_steps(e: Experiment, out: Path, files_in: Path, ready: bool, rescaffol
     image = e.problem.get("image")
     if builds_image(e) and (Path(files_in) / "image" / "Dockerfile").is_file():
         steps.append(f"Build and push the image:\n\n    docker build -t {image.value} {out}/image\n"
-                     f"    docker push {image.value}\n")
+                     f"    docker push {image.value}\n\n   {REGISTRY}\n")
     elif image is not None and image.status == "read":
         deps = e.problem.get("dependencies")
         listed = deps.value if deps is not None and deps.status != "unresolved" and isinstance(deps.value, list) else []

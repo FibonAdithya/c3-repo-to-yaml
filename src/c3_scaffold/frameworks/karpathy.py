@@ -11,7 +11,7 @@ from c3_scaffold.deps import HOME, dockerfile
 from c3_scaffold.frameworks import (COMMON_REQUIRED, KEY, UNRESOLVED, Framework, RepoRun, editable_from_original,
                                      plain_image, problem_value, value)
 from c3_scaffold.model import Experiment, ExperimentError
-from c3_scaffold.readers.karpathy import adapter_command, read_karpathy
+from c3_scaffold.readers.karpathy import adapter_command, hand_command_problem, read_karpathy
 
 PRINTED_SCORE_GAP = ("The score is the last `<metric>: <number>` line that the training prints, so it is printed by code "
                      "the agent edits, and an agent could print a false one. That is how the original framework works.")
@@ -70,6 +70,18 @@ def _karpathy_config(e: Experiment, original: Callable[[str], bytes | None]) -> 
             "home": HOME if project or _prepare_args(e, project) is not None else None}
 
 
+def _karpathy_compile_check(e: Experiment, out) -> None:
+    """compile applies the reader's command rules to the run command, which the user may have set by hand."""
+    command = e.problem.get("run_command")
+    if command is None or command.status == "unresolved":
+        return
+    problem = hand_command_problem(str(command.value))
+    if problem is not None:
+        raise ExperimentError(f"problem.run_command is {command.value!r}; the evaluator runs it as an argument list "
+                              f"without a shell and reads its output itself, and {problem}. Write the command alone, "
+                              "for example `uv run train.py`. Nothing was changed.")
+
+
 def _karpathy_header(e: Experiment) -> str:
     return (f"- The evaluator runs the training (`{value(e.problem.get('run_command'))}`) on its own machine and reads "
             "the score\n  from its output. Do not run the training command yourself: edit, then submit, and the "
@@ -123,5 +135,5 @@ def _karpathy_notes(e: Experiment) -> list[str]:
 FRAMEWORK = Framework(
     name="karpathy", adapter="karpathy_entry.py", read=read_karpathy, layout=_karpathy_layout,
     judge_config=_karpathy_config, image=_karpathy_image, header=_karpathy_header, repo_run=_karpathy_command,
-    report_notes=_karpathy_notes,
+    report_notes=_karpathy_notes, compile_check=_karpathy_compile_check,
     starter_files=editable_from_original, required=COMMON_REQUIRED + ("run_command",))

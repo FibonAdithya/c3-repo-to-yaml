@@ -46,8 +46,8 @@ print(json.dumps({"%s": score}))
 """ % KEY
 
 
-SAME_PROCESS_GAP = ("On c3, submitted code runs as the same user as the judge, so an evaluator that imports the "
-                    "submitted program in its own process lets that program write the result.")
+SAME_PROCESS_GAP = ("An evaluator that imports the submitted program runs it in the judge's own process, so that "
+                    "program could write the result that the judge returns.")
 CASCADE_GAP = ("The evaluator defines evaluate_stage1 and the config does not set evaluator.cascade_evaluation to "
                "false, so OpenEvolve would score a program through evaluate_stage1 and its later stages, while the "
                "generated evaluator and both runs of `check` call evaluate(). Compare evaluate() with the stages "

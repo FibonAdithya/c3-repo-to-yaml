@@ -11,14 +11,13 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Callable
 
 from c3_scaffold import coverage, report
-from c3_scaffold.check import check, format_steps
+from c3_scaffold.check import check, format_steps, run_command
 from c3_scaffold.blocks import is_count
 from c3_scaffold.model import Experiment, ExperimentError, Field
 from c3_scaffold.readers import Candidate, detect, git_commit, read
@@ -38,17 +37,16 @@ def _clone(url: str, into: Path) -> Path:
     """`git clone --depth 1` into a folder named after the repo, with no prompt for a password."""
     name = re.sub(r"[^A-Za-z0-9._-]", "-", re.split(r"[/:]", url.rstrip("/"))[-1].removesuffix(".git"))
     target = into / (name if name.strip(".") else "repo")
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    # Large files kept in Git LFS are not downloaded: we read text only, and c3 uploads text only.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
-    try:
-        done = subprocess.run(["git", "clone", "--depth", "1", "--quiet", "--", url, str(target)], env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=CLONE_SECONDS)
-    except FileNotFoundError:
-        raise ExperimentError("git is not installed, so a URL cannot be cloned.") from None
-    except subprocess.TimeoutExpired:
-        raise ExperimentError(f"git clone {url} took longer than {CLONE_SECONDS} s.") from None
-    if done.returncode != 0:
-        raise ExperimentError(f"git clone {url} failed: {' '.join(done.stderr.split()) or f'exit {done.returncode}'}")
+    done = run_command(["git", "clone", "--depth", "1", "--quiet", "--", url, str(target)], CLONE_SECONDS, env=env)
+    if done.missing:
+        raise ExperimentError("git is not installed, so a URL cannot be cloned.")
+    if done.timed_out:
+        raise ExperimentError(f"git clone {url} took longer than {CLONE_SECONDS} s.")
+    if done.code != 0:
+        raise ExperimentError(f"git clone {url} failed: {' '.join(done.stderr.split()) or f'exit {done.code}'}")
     return target
 
 
