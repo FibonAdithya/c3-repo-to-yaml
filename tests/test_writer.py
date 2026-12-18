@@ -501,3 +501,10 @@ def test_karpathy_report_points_to_the_metric_sentence_only_when_it_was_read(tmp
     circle = tmp_path / "cp"
     scaffold(circle)
     assert "read that line before a paid run" not in (circle / "REPORT.md").read_text()
+
+
+def test_openevolve_report_has_one_private_warning_naming_judge_original(tmp_path):
+    out = tmp_path / "out"
+    scaffold(out)
+    warnings = [line for line in (out / "REPORT.md").read_text().splitlines() if "not fully hidden" in line]
+    assert len(warnings) == 1 and "judge/original/" in warnings[0], warnings

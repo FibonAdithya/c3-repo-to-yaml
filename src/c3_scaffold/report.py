@@ -15,7 +15,7 @@ SETTLED = ("Every field is settled, but the folder is not checked yet: run `c3-s
            "whether it is ready.")
 NOT_READY = "Not ready: settle the points under \"To settle\", then run `c3-scaffold compile {folder}`."
 PRIVATE_GAP = ("On c3, submitted code runs as the same user as the judge and its network is not cut off, so the files "
-               "in judge/original/ are not fully hidden from a submission.")
+               "in {folder} are not fully hidden from a submission.")
 SECTION_TITLES = {"read": ("Read from the repo", "source"), "inferred": ("Inferred", "evidence"),
                   "default": ("Defaults", "why")}
 
@@ -120,7 +120,7 @@ def render(e: Experiment, left_out: list[str], out: Path, *, files_in: Path | No
     gaps = list(kind.report_notes(e)) if kind is not None else []      # a copy: PRIVATE_GAP is appended
     private = e.problem.get("private")
     if private is not None and private.status != "unresolved" and private.value:
-        gaps.append(PRIVATE_GAP)
+        gaps.append(PRIVATE_GAP.format(folder=kind.private_folder if kind is not None else "judge/original/"))
     if gaps:
         lines += ["## Known gaps", "", *(f"- {g}" for g in gaps), ""]
     lines += ["## Next steps", "", *_next_steps(e, out, files_in)]

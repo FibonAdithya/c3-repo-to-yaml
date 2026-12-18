@@ -272,6 +272,8 @@ def compile_folder(out: Path) -> Experiment:
     only when the image's name or status changed, with that one field updated."""
     out = Path(out).absolute()
     e = load(out / EXPERIMENT)
+    if e.framework in frameworks.FRAMEWORKS:
+        frameworks.get(e.framework).compile_check(e, out)
     _check_editable_present(e, out)
     stored = e.problem.get("image")
     original = frameworks.Files(lambda name: _read_original(out, name), lambda: _original_names(out))

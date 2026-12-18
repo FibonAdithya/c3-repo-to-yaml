@@ -124,16 +124,36 @@ def _mapping_or_list(r: _Reader, key: str, kind: type, default: Any) -> Field:
     return field(v, "read", r.doc.source(key))
 
 
+PRIVATE_FIX = ("Correct grader.private in the repo's task.yaml so that every entry is a path inside the task folder, "
+               "then run c3-scaffold on the repo again with --force. Editing experiment.yaml cannot settle this, "
+               "because compile has no repo to copy from. Until then the workspace is not written, because we cannot "
+               "tell which of its files are private.")
+
+
+def _inside_task(entry: str) -> bool:
+    norm = posixpath.normpath(entry)
+    return not (posixpath.isabs(norm) or norm == "." or norm == ".." or norm.startswith("../"))
+
+
 def _private(r: _Reader) -> Field:
-    f = _mapping_or_list(r, "grader.private", list, [])
-    if f.status == "unresolved":
-        return f
-    for entry in f.value:
-        norm = posixpath.normpath(entry)
-        if posixpath.isabs(norm) or norm == "." or norm == ".." or norm.startswith("../"):
-            return unresolved(f"grader.private names {entry!r} at {f.source}, which is not inside the task folder; we "
-                              "copy private files only from below it")
-    missing = [entry for entry in f.value if not (r.task_dir / entry).exists()]
+    """The grader.private entries. When unresolved, its candidates are the entries that lie inside the task folder, so
+    that the data rule still checks them."""
+    if r.doc.error:
+        return unresolved(r.doc.error)
+    v = r.doc.get("grader.private")
+    if v is MISSING:
+        return r.default("grader.private", [])
+    where = r.doc.source("grader.private")
+    texts = [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+    inside = [x for x in texts if x and _inside_task(x)]
+    if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
+        return unresolved(f"grader.private is {v!r} at {where}, not a list of paths. {PRIVATE_FIX}", candidates=inside)
+    outside = [x for x in v if not _inside_task(x)]
+    if outside:
+        return unresolved(f"grader.private names {', '.join(map(repr, outside))} at {where}, which is not inside the "
+                          f"task folder; we copy private files only from below it. {PRIVATE_FIX}", candidates=inside)
+    f = field(v, "read", where)
+    missing = [entry for entry in v if not (r.task_dir / entry).exists()]
     if missing:             # CORAL skips a missing private path; the report says so, from this list
         f.candidates = missing
         f.why = f"not in the repo: {', '.join(missing)}"
@@ -186,7 +206,8 @@ def _data(r: _Reader, workspace: Field, private: Field) -> Field | None:
     """Unresolved when the writer's rules (collect.left_out) leave out a file of the workspace or of a grader.private
     entry: c3 uploads text files only, so the task would run without it. None when every such file is copied. Folders
     and compiled Python that c3 always drops (.git, __pycache__, .pyc) are not task data."""
-    folders = list(workspace.value or []) + (list(private.value) if private.status != "unresolved" else [])
+    entries = private.candidates if private.status == "unresolved" else private.value
+    folders = list(workspace.value or []) + list(entries or [])
     found = [path for folder in folders for path, reason in left_out(r.task_dir / folder, r.root)
              if reason not in (DROPPED_FOLDER, COMPILED)]
     paths = list(dict.fromkeys(found))
@@ -424,6 +445,14 @@ def read_coral(root: Path, c: Candidate, config: Path | None) -> Experiment:
                        f"agents is {agents.value} but islands.count is {groups.value}; c3 ties each agent to one "
                        f"group, so we raise agents to {groups.value}, and more agents run than the repo asked for")
     loop["agents"] = agents
+    enabled = r.doc.get("islands.migration.enabled") if not r.doc.error else MISSING
+    if enabled is not MISSING:          # CORAL does not migrate when it is false (coral/agent/migration.py)
+        where = r.doc.source("islands.migration.enabled")
+        loop["exchange"] = (field("none", "read", where, "islands.migration.enabled is false, so CORAL never moves "
+                                  "agents between islands") if enabled is False else
+                            field(loop["exchange"].value, "read", where, "islands.migration.enabled is true")
+                            if enabled is True else
+                            unresolved(f"islands.migration.enabled is {enabled!r} at {where}; expected true or false"))
     stop = r.doc.get("run.stop.max_real_attempts") if not r.doc.error else MISSING
     if r.doc.error:
         loop["stop_after"] = unresolved(r.doc.error)

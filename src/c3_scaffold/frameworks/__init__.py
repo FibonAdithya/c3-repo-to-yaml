@@ -4,6 +4,7 @@
 the registry import no framework module, so that each framework module can import them.
 """
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from c3_scaffold.deps import dockerfile
@@ -68,6 +69,10 @@ class Framework:
     folders: Callable[[Experiment], list[str]] = lambda e: []
     # Files written under judge/ beside original/ (for example private data), from the collected files.
     judge_files: Callable[[Experiment, dict[str, bytes]], dict[str, bytes]] = lambda e, files: {}
+    # Raises ExperimentError when `compile` cannot regenerate the folder `out` from experiment.yaml alone.
+    compile_check: Callable[[Experiment, Path], None] = lambda e, out: None
+    # Where the files hidden from agents are, for REPORT.md's warning that they are not fully hidden on c3.
+    private_folder: str = "judge/original/"
 
 
 # The framework modules import the definitions above, so they are imported after them.

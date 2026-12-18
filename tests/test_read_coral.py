@@ -5,6 +5,7 @@ import shlex
 import shutil
 from pathlib import Path
 
+import pytest
 import yaml
 
 from c3_scaffold.cli import main
@@ -428,3 +429,144 @@ def test_folders_and_compiled_python_that_c3_always_drops_are_not_task_data(tmp_
 def test_mnist_fixture_has_no_binary_data_and_no_data_field():
     assert not list((ROOT / MNIST).rglob("*.npz"))
     assert "data" not in fixture(MNIST).problem
+
+
+# --- Fix round 1: private files are compared from the repo root -----------------------------------------------------
+
+def under(out: Path, where: str) -> list[str]:
+    base = out / where
+    return [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()] if base.is_dir() else []
+
+
+PRIVATE_CASES = {
+    # name: (task folder, repo_path, private entries, private files relative to the task folder, files that stay)
+    "one level up": ("proj/coral_task", "..", ["answers"], ["answers/key.txt"], ["main.py"]),
+    "two levels up": ("proj/a/b/coral_task", "../..", ["answers"], ["answers/key.txt"], ["main.py"]),
+    "repo root above a sub-folder": ("tasks/t", "../..", ["answers"], ["answers/key.txt"], ["main.py"]),
+    "a single private file": ("proj/coral_task", "..", ["key.txt"], ["key.txt"], ["main.py"]),
+    "a name that prefixes another": ("proj/coral_task", "..", ["answers"], ["answers/key.txt"],
+                                     ["coral_task/answers_public/open.txt"]),
+}
+
+
+@pytest.mark.parametrize("case", list(PRIVATE_CASES))
+def test_private_files_never_reach_the_starter_from_a_workspace_above(tmp_path, case):
+    task_folder, repo_path, private, secret, kept = PRIVATE_CASES[case]
+    root = tmp_path / "repo"
+    task = root / task_folder
+    task.mkdir(parents=True)
+    (task / repo_path / "main.py").write_text("VALUE = 1\n")      # in the workspace folder
+    (task / "task.yaml").write_text(BASE + "  private:\n" + "".join(f"    - {p}\n" for p in private)
+                                    + f"workspace:\n  repo_path: {repo_path}\n")
+    (task / "answers_public").mkdir()
+    (task / "answers_public" / "open.txt").write_text("public\n")
+    for name in secret:
+        (task / name).parent.mkdir(parents=True, exist_ok=True)
+        (task / name).write_text("the answer\n")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    for where in ("starter", "judge/original"):
+        files = under(out, where)
+        assert not [f for f in files if (out / where / f).read_text() == "the answer\n"], (where, files)
+    for name in secret:
+        assert (out / "judge" / "private" / name).read_text() == "the answer\n"
+    starter = under(out, "starter/repo")
+    for name in kept:
+        assert any(f.endswith(name) for f in starter), (name, starter)
+
+
+def test_the_layout_refuses_a_private_file_that_reaches_the_starter():
+    from c3_scaffold.frameworks import coral as coral_framework
+    from c3_scaffold.model import ExperimentError
+    e = fixture(MNIST)
+    e.problem["workspace"].value = ["."]
+    with pytest.raises(ExperimentError, match="taskdata/answers.txt"):
+        coral_framework._check_starter(e, {"repo/taskdata/answers.txt": "taskdata/answers.txt"})
+
+
+# --- Fix round 1: an unresolved private list withholds the workspace ------------------------------------------------
+
+@pytest.mark.parametrize("private", ["\n    - answers\n    - /etc/hostname\n", " answers\n"])
+def test_unresolved_private_withholds_the_workspace(tmp_path, private):
+    root = tmp_path / "repo"
+    task = root / "task"
+    (task / "seed").mkdir(parents=True)
+    (task / "answers").mkdir()
+    (task / "answers" / "key.txt").write_text("the answer\n")
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    (task / "task.yaml").write_text(BASE + "  private:" + private)
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    assert under(out, "starter/repo") == [] and under(out, "judge/original") == [] and under(out, "judge/private") == []
+    why = load(out / "experiment.yaml").problem["private"].why
+    for text in ("task.yaml", "inside the task folder", "--force", "compile"):
+        assert text in why, (text, why)
+    report = (out / "REPORT.md").read_text()
+    assert report.startswith("Not ready") and "--force" in report.split("## Read")[0]
+
+
+def test_hand_settled_private_is_refused_by_compile(tmp_path, capsys):
+    root = tmp_path / "repo"
+    task = root / "task"
+    (task / "seed").mkdir(parents=True)
+    (task / "answers").mkdir()
+    (task / "answers" / "key.txt").write_text("the answer\n")
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    (task / "task.yaml").write_text(BASE + "  private: answers\n")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 3
+    doc = yaml.safe_load((out / "experiment.yaml").read_text())
+    doc["problem"]["private"] = {"value": ["answers"], "status": "read"}
+    (out / "experiment.yaml").write_text(HEADER + yaml.safe_dump(doc, sort_keys=False))
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    capsys.readouterr()
+    assert main(["compile", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "judge/private/" in err and "run c3-scaffold on the repo again" in err
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+def test_data_checks_private_entries_while_private_is_unresolved(tmp_path):
+    root = tmp_path / "repo"
+    task = root / "task"
+    (task / "seed").mkdir(parents=True)
+    (task / "answers").mkdir()
+    (task / "answers" / "key.npz").write_bytes(b"\x00binary")
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    (task / "task.yaml").write_text(BASE + "  private:\n    - answers\n    - /etc/hostname\n"
+                                    "workspace:\n  repo_path: ./seed\n")
+    e = read_coral(root, Candidate("coral", Path("task"), [Path("task.yaml")]), None)
+    assert e.problem["private"].status == "unresolved"
+    assert e.problem["data"].candidates == ["task/answers/key.npz"]
+
+
+# --- Fix round 1: islands.migration.enabled -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,exchange,status", [
+    ("    enabled: false\n", "none", "read"),
+    ("    enabled: true\n", "move_agents_to_weakest", "read"),
+    ("    every: 30\n", "move_agents_to_weakest", "default"),
+    ("    enabled: maybe\n", None, "unresolved"),
+])
+def test_migration_enabled_sets_the_exchange(tmp_path, text, exchange, status):
+    from c3_scaffold.blocks import conflicts
+    _, e = make_task(tmp_path, BASE + "islands:\n  count: 3\n  migration:\n" + text)
+    f = e.loop["exchange"]
+    assert (f.value, f.status) == (exchange, status)
+    if status == "read":
+        assert f.source.endswith("task.yaml:9")
+        assert "islands.migration.enabled" not in dropped_names(e)
+    if status != "unresolved":
+        assert conflicts({k: v.value for k, v in e.loop.items()}) == []
+        assert (e.settings["every"].value, e.settings["window"].value) == (30 if "every" in text else 50, 20)
+
+
+# --- Fix round 1: one private warning, naming the right folder ------------------------------------------------------
+
+def test_coral_report_has_one_private_warning_naming_judge_private(tmp_path):
+    root = mnist_copy(tmp_path)
+    out = tmp_path / "out"
+    main([str(root), "--task", str(MNIST), "-o", str(out), "--image-repo", IMAGE_REPO])
+    report = (out / "REPORT.md").read_text()
+    warnings = [line for line in report.splitlines() if "not fully hidden" in line]
+    assert len(warnings) == 1 and "judge/private/" in warnings[0] and "judge/original/" not in warnings[0], warnings

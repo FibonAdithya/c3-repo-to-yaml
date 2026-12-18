@@ -3,10 +3,11 @@ folder `repo`, the grader package, the private files), the values of judge/confi
 and the grader, the TASK.md lines, the command that `check` runs to get the repo's own score, and the known gaps."""
 import json
 import posixpath
+from pathlib import Path
 
 from c3_scaffold.deps import dockerfile
 from c3_scaffold.frameworks import KEY, UNRESOLVED, Files, Framework, RepoRun, problem_value, value
-from c3_scaffold.model import Experiment
+from c3_scaffold.model import Experiment, ExperimentError
 from c3_scaffold.readers.coral import GRADER, read_coral
 
 DIRECTIONS = {"higher": "maximize", "lower": "minimize"}
@@ -22,25 +23,55 @@ def _inside(path: str, folder: str) -> bool:
     return folder == "." or path == folder or path.startswith(folder + "/")
 
 
-def _under(files: dict[str, bytes], folder: str, private: list[str]) -> dict[str, bytes]:
-    """The files below `folder` (relative to the task folder), by path relative to it, without private files."""
+def _from_root(e: Experiment, path: str) -> str:
+    """A path relative to the task folder (which may start with ../), as a path from the repo root."""
+    return posixpath.normpath(posixpath.join(e.source.get("task", "."), path))
+
+
+def _private_roots(e: Experiment) -> list[str]:
+    """Every grader.private entry as a path from the repo root: the one form that private paths are compared in."""
+    return [_from_root(e, p) for p in _list(e, "private")]
+
+
+def _private_unresolved(e: Experiment) -> bool:
+    f = e.problem.get("private")
+    return f is not None and f.status == "unresolved"
+
+
+def _is_private(e: Experiment, key: str, roots: list[str]) -> bool:
+    return any(_inside(_from_root(e, key), p) for p in roots)
+
+
+def _under(e: Experiment, files: dict[str, bytes], folder: str) -> dict[str, tuple[str, bytes]]:
+    """The files below `folder` (relative to the task folder), by path relative to it, with the key they came from,
+    without private files."""
     prefix = "" if folder == "." else folder + "/"
-    return {k[len(prefix):]: v for k, v in files.items()
-            if k.startswith(prefix) and not any(_inside(k, p) for p in private)}
+    roots = _private_roots(e)
+    return {k[len(prefix):]: (k, v) for k, v in files.items()
+            if k.startswith(prefix) and not _is_private(e, k, roots)}
 
 
-def _repo(e: Experiment, files: dict[str, bytes]) -> dict[str, bytes]:
+def _repo(e: Experiment, files: dict[str, bytes]) -> dict[str, tuple[str, bytes]]:
     """The workspace as CORAL builds it: the first folder, then each later one (seed/) copied over it, where a folder
     of the later one replaces the folder of the same name and a file replaces the file (coral/workspace/repo.py)."""
-    private = _list(e, "private")
-    repo: dict[str, bytes] = {}
+    repo: dict[str, tuple[str, bytes]] = {}
     for i, folder in enumerate(_list(e, "workspace")):
-        layer = _under(files, folder, private)
+        layer = _under(e, files, folder)
         replaced = {k.split("/")[0] for k in layer if "/" in k}
         if i > 0:
             repo = {k: v for k, v in repo.items() if k.split("/")[0] not in replaced}
         repo.update(layer)
     return repo
+
+
+def _check_starter(e: Experiment, sources: dict[str, str]) -> None:
+    """The last check before writing: no file chosen for starter/ (by its path there, with the key it came from) may
+    come from inside a private entry."""
+    roots = _private_roots(e)
+    for name, key in sources.items():
+        if _is_private(e, key, roots):
+            raise ExperimentError(f"the private file {_from_root(e, key)} would be written to starter/{name}; "
+                                  "nothing was written. This is a bug in c3-scaffold's CORAL layout.")
 
 
 def _package(e: Experiment) -> bool:
@@ -49,9 +80,13 @@ def _package(e: Experiment) -> bool:
 
 
 def _coral_layout(e: Experiment, task_files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    repo = {f"repo/{k}": v for k, v in _repo(e, task_files).items()}
-    grader = {f"{GRADER}/{k}": v for k, v in _under(task_files, GRADER, _list(e, "private")).items()} \
-        if _package(e) else {}
+    """While grader.private is unresolved we cannot tell which files are private, so nothing of the repo is written."""
+    if _private_unresolved(e):
+        return {}, {}
+    chosen = {f"repo/{k}": kv for k, kv in _repo(e, task_files).items()}
+    _check_starter(e, {name: key for name, (key, _) in chosen.items()})
+    repo = {name: data for name, (_, data) in chosen.items()}
+    grader = {f"{GRADER}/{k}": data for k, (_, data) in _under(e, task_files, GRADER).items()} if _package(e) else {}
     return {**repo, **grader}, dict(repo)
 
 
@@ -66,6 +101,20 @@ def _coral_private(e: Experiment, task_files: dict[str, bytes]) -> dict[str, byt
             elif k.startswith(entry + "/"):
                 out[f"private/{name}/{k[len(entry) + 1:]}"] = v
     return out
+
+
+def _coral_compile_check(e: Experiment, out: Path) -> None:
+    """compile copies no repo files, so every private entry must already be in judge/private/, unless the repo does
+    not have it or the writer left its files out (problem.data then names them)."""
+    f = e.problem.get("private")
+    missing_in_repo = set(f.candidates) if f is not None and f.status != "unresolved" else set()
+    for entry in _list(e, "private"):
+        if entry in missing_in_repo or _lost(e, [entry]):     # not in the repo, or its files were left out (data)
+            continue
+        if not (out / "judge" / "private" / posixpath.basename(entry)).exists():
+            raise ExperimentError(f"problem.private names {entry}, but judge/private/ of {out} does not hold it; "
+                                  "compile copies no repo files, so correct grader.private in the repo's task.yaml and "
+                                  "run c3-scaffold on the repo again (with --force). Nothing was changed.")
 
 
 def _coral_folders(e: Experiment) -> list[str]:
@@ -155,9 +204,7 @@ def _coral_notes(e: Experiment) -> list[str]:
     notes = []
     private = _list(e, "private")
     if private:
-        notes.append(f"grader.private ({', '.join(private)}) is copied to judge/private/ and not given to agents. On c3, "
-                     "submitted code runs as the same user as the judge, so these files are not fully hidden from a "
-                     "submission.")
+        notes.append(f"grader.private ({', '.join(private)}) is copied to judge/private/ and not given to agents.")
         missing = e.problem["private"].candidates
         if missing:
             notes.append(f"grader.private names {', '.join(missing)}, which is not in the repo; CORAL skips a "
@@ -179,4 +226,5 @@ def _coral_notes(e: Experiment) -> list[str]:
 FRAMEWORK = Framework(
     name="coral", adapter="coral_entry.py", read=read_coral, layout=_coral_layout, judge_config=_coral_config,
     image=_coral_image, header=_coral_header, repo_run=_coral_command, report_notes=_coral_notes,
-    folders=_coral_folders, judge_files=_coral_private)
+    folders=_coral_folders, judge_files=_coral_private, compile_check=_coral_compile_check,
+    private_folder="judge/private/")
