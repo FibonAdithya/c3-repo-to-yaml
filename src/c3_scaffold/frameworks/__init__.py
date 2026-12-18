@@ -11,6 +11,8 @@ from c3_scaffold.deps import dockerfile
 from c3_scaffold.model import Experiment, ExperimentError, Field
 
 UNRESOLVED = "UNRESOLVED"
+# The problem fields that every reader writes; each framework adds its own to Framework.required.
+COMMON_REQUIRED = ("editable", "submit", "metric", "direction", "timeout_seconds", "instructions", "dependencies")
 KEY = "c3_scaffold_score"       # the key of the JSON line that each `docker run` prints last
 
 
@@ -73,6 +75,8 @@ class Framework:
     compile_check: Callable[[Experiment, Path], None] = lambda e, out: None
     # Where the files hidden from agents are, for REPORT.md's warning that they are not fully hidden on c3.
     private_folder: str = "judge/original/"
+    # The problem fields that every experiment.yaml of the framework has; model.load refuses a file without one.
+    required: tuple[str, ...] = ()
 
 
 # The framework modules import the definitions above, so they are imported after them.

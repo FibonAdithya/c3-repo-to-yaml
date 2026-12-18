@@ -4,6 +4,7 @@ import pytest
 import yaml
 
 from c3_scaffold.blocks import ROWS
+from c3_scaffold.compiler import default_settings
 from c3_scaffold.model import Experiment, ExperimentError, Field, load, save
 
 
@@ -17,9 +18,14 @@ def make(loop=None):
             "instructions": Field("", "default"),
             "image": Field(None, "unresolved", why="no Dockerfile"),
             "editable": Field(["train.py"], "read", source="program.md:10"),
+            "submit": Field("train.py", "read", source="program.md:10"),
+            "run_command": Field("uv run train.py", "read", source="program.md:12"),
+            "direction": Field(None, "unresolved", why="the metric is unresolved"),
+            "dependencies": Field([], "inferred"),
         },
         loop={k: Field(v, "default") for k, v in (loop or ROWS["karpathy"]).items()},
-        settings={"exploit": Field(0, "read"), "usd": Field(5, "default"), "minutes": Field(30, "default")},
+        settings={**{k: Field(v, "default") for k, v in default_settings(loop or ROWS["karpathy"]).items()},
+                  "exploit": Field(0, "read")},
         dropped=[{"name": "temperature", "value": 0.7, "why": "no c3 equivalent"}],
     )
 
@@ -52,10 +58,10 @@ def test_round_trip_keeps_status_and_source(tmp_path):
 
 def test_unresolved_lists_names_in_file_order(tmp_path):
     e = make()
-    assert e.unresolved() == ["problem.metric", "problem.image"]
+    assert e.unresolved() == ["problem.metric", "problem.image", "problem.direction"]
     p = tmp_path / "experiment.yaml"
     save(e, p)
-    assert load(p).unresolved() == ["problem.metric", "problem.image"]
+    assert load(p).unresolved() == ["problem.metric", "problem.image", "problem.direction"]
 
 
 def test_load_names_the_bad_field(tmp_path):

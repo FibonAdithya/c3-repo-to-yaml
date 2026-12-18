@@ -51,7 +51,10 @@ def _check(version: str, path: str) -> str | None:
 def overlay(version: str, original: str, editable: list[str], into: str) -> str | None:
     """Copy `original` to `into`, then copy each editable path of `version` over it. Return None, or why the version
     was rejected. Other files in `version` are ignored, so a submission cannot replace the evaluator. An editable
-    folder replaces the original folder as a whole."""
+    folder replaces the original folder as a whole. An `editable` that is not a non-empty list is refused: with no
+    editable path every submission would be scored as the original."""
+    if not isinstance(editable, list) or not editable or not all(isinstance(p, str) for p in editable):
+        return f"the judge's editable list {editable!r} is not a non-empty list of paths; correct judge/config.json"
     for path in editable:
         why = _check(version, path)
         if why is not None:

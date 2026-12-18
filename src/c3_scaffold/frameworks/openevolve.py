@@ -3,7 +3,7 @@ judge/config.json, the image, and the command that `check` runs to get the repo'
 import posixpath
 from typing import Callable
 
-from c3_scaffold.frameworks import KEY, Framework, RepoRun, plain_image, problem_value, value
+from c3_scaffold.frameworks import COMMON_REQUIRED, KEY, Framework, RepoRun, plain_image, problem_value, value
 from c3_scaffold.model import Experiment
 from c3_scaffold.readers.openevolve import read_openevolve
 
@@ -55,4 +55,5 @@ def _openevolve_command(e: Experiment) -> RepoRun:
 FRAMEWORK = Framework(
     name="openevolve", adapter="openevolve_entry.py", read=read_openevolve, layout=_openevolve_layout,
     judge_config=_openevolve_config, image=plain_image, header=lambda e: "", repo_run=_openevolve_command,
-    report_notes=lambda e: [])
+    report_notes=lambda e: [],
+    required=COMMON_REQUIRED + ("evaluator", "private"))

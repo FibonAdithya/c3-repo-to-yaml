@@ -6,7 +6,8 @@ import posixpath
 from pathlib import Path
 
 from c3_scaffold.deps import dockerfile
-from c3_scaffold.frameworks import KEY, UNRESOLVED, Files, Framework, RepoRun, problem_value, value
+from c3_scaffold.frameworks import (COMMON_REQUIRED, KEY, UNRESOLVED, Files, Framework, RepoRun, problem_value,
+                                     value)
 from c3_scaffold.model import RESCAFFOLD, Experiment, ExperimentError
 from c3_scaffold.readers.coral import GRADER, read_coral
 
@@ -245,4 +246,5 @@ FRAMEWORK = Framework(
     name="coral", adapter="coral_entry.py", read=read_coral, layout=_coral_layout, judge_config=_coral_config,
     image=_coral_image, header=_coral_header, repo_run=_coral_command, report_notes=_coral_notes,
     folders=_coral_folders, judge_files=_coral_private, compile_check=_coral_compile_check,
-    private_folder="judge/private/")
+    private_folder="judge/private/",
+    required=COMMON_REQUIRED + ("evaluator", "private", "workspace", "private_applied", "grader_args", "task_name"))
