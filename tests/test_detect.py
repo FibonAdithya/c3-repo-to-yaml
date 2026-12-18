@@ -100,7 +100,7 @@ def test_several_tasks_are_sorted(tmp_path):
         ("karpathy", "a"), ("coral", "m"), ("coral", "z")]
 
 
-@pytest.mark.parametrize("framework", ["karpathy", "coral"])
+@pytest.mark.parametrize("framework", ["coral"])
 def test_readers_not_built_yet_raise(tmp_path, framework):
     with pytest.raises(ExperimentError, match=f"{framework} reader is not built yet"):
         read(tmp_path, Candidate(framework, Path("."), []), None)

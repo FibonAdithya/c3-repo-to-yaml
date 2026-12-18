@@ -417,6 +417,40 @@ def test_both_sides_score_the_starter(monkeypatch, folder):
         assert 'shutil.copytree("/swarm/starter", "/home/job/starter")' in script
 
 
+KARPATHY = Path(__file__).parent / "fixtures" / "repos" / "karpathy_autoresearch"
+
+
+def env_of(command: list[str]) -> dict[str, str]:
+    return dict(command[i + 1].split("=", 1) for i, a in enumerate(command) if a == "-e")
+
+
+def test_karpathy_repo_runs_keep_the_image_home_and_the_generated_run_gets_c3s(monkeypatch, tmp_path):
+    out = tmp_path / "out"
+    assert main([str(KARPATHY), "-o", str(out), "--image-repo", IMAGE_REPO, "--hardware", "cpu-m8i-4vcpu-16gb"]) == 0
+    fake = Fake(originals=(0.9979, 0.9979), generated={"objectives": {"neg_val_bpb": -0.9979}, "status": "valid"})
+    install(monkeypatch, fake)
+    verdict, steps = check(out, local=True)
+    assert verdict == "ready, image not pushed", steps
+    runs = fake.ran("docker", "run")
+    repo_runs = [c for c in runs if check_module.GENERATED_SCORE not in c]
+    [generated] = [c for c in runs if check_module.GENERATED_SCORE in c]
+    assert len(repo_runs) == 2
+    for c in repo_runs:
+        assert "HOME" not in env_of(c)
+        assert env_of(c) == {"UV_OFFLINE": "1", "UV_FROZEN": "1", "UV_NO_SYNC": "1",
+                             "UV_PROJECT_ENVIRONMENT": "/opt/problem/.venv", "UV_CACHE_DIR": "/tmp/uv-cache"}
+        script_at = c.index(check_module.KARPATHY_SCORE)
+        assert c[script_at - 2:script_at] == ["sh", "-c"]
+        assert c[script_at + 1:] == ["sh", "uv run train.py", "val_bpb", "train.py"]     # as program.md writes it
+    assert env_of(generated) == {"HOME": "/home/job"}
+
+
+def test_karpathy_score_is_read_with_grep_and_tail():
+    script = check_module.KARPATHY_SCORE
+    assert 'grep "^$metric:"' in script and "tail -n 1" in script and 'sh -c "$run"' in script
+    assert "last_metric" not in script
+
+
 # --- Docker: the real check on circle_packing -----------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
@@ -478,3 +512,51 @@ def test_both_sides_read_the_edited_starter(built, tmp_path, capsys):
     scores = [float(x) for x in re.findall(r"\d+\.\d+", detail)]
     assert len(scores) == 3 and len(set(scores)) == 1, detail
     assert not math.isclose(scores[0], 0.36423689449571406, rel_tol=1e-6), detail
+
+
+# --- Docker: the real check on a small made-up Karpathy-style repo --------------------------------------------------
+
+TINY = {
+    "program.md": (
+        "# tiny autoresearch\n\n"
+        "1. Prepare the data once: `uv run prepare.py`.\n"
+        "2. Read the in-scope files:\n"
+        "   - `prepare.py` — writes the data to ~/.cache/tiny. Do not modify.\n"
+        "   - `train.py` — the file you modify.\n\n"
+        "Run the experiment: `uv run train.py > run.log 2>&1`\n\n"
+        "Read out the result: `grep \"^val_loss:\" run.log`\n\n"
+        "The goal is simple: get the lowest val_loss.\n\n"
+        "If a run exceeds 2 minutes, kill it and treat it as a failure.\n\n"
+        "Log every run to results.tsv. LOOP FOREVER.\n"),
+    "pyproject.toml": '[project]\nname = "tiny"\nversion = "0.1.0"\nrequires-python = ">=3.10"\ndependencies = []\n',
+    "prepare.py": ("import os\n"
+                   "folder = os.path.join(os.path.expanduser('~'), '.cache', 'tiny')\n"
+                   "os.makedirs(folder, exist_ok=True)\n"
+                   "open(os.path.join(folder, 'data.txt'), 'w').write('0.125')\n"),
+    "train.py": ("import os\n"
+                 "data = open(os.path.join(os.path.expanduser('~'), '.cache', 'tiny', 'data.txt')).read()\n"
+                 "print('training on', data)\n"
+                 "print('---')\n"
+                 "print(f'val_loss:          {float(data) * 3:.6f}')\n"),
+}
+
+
+@pytest.mark.docker
+@pytest.mark.c3
+def test_small_karpathy_repo_end_to_end(tmp_path, capsys):
+    repo = tmp_path / "tiny"
+    repo.mkdir()
+    for name, text in TINY.items():
+        (repo / name).write_text(text, encoding="utf-8")
+    out = tmp_path / "out"
+    assert main([str(repo), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    capsys.readouterr()
+    command = re.search(r"^\s*(docker build -t \S+ \S+)$", (out / "REPORT.md").read_text(), re.M).group(1)
+    ran = run_command(command.split(), seconds=1800)
+    assert ran.code == 0, ran.stderr[-2000:]
+    assert main(["check", "--local", str(out)]) == 0
+    printed = capsys.readouterr().out
+    print(printed)                  # kept for the report: `pytest -rP` shows it
+    verdict = printed.strip().splitlines()[-1].removeprefix("verdict: ")
+    assert verdict == "ready, image not pushed"
+    assert re.search(r"^score +ok +match: repo's evaluator 0.375, 0.375; generated 0.375", printed, re.M), printed

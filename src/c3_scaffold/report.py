@@ -15,6 +15,9 @@ SETTLED = ("Every field is settled, but the folder is not checked yet: run `c3-s
 NOT_READY = "Not ready: settle the points under \"To settle\", then run `c3-scaffold compile {folder}`."
 PRIVATE_GAP = ("On c3, submitted code runs as the same user as the judge and its network is not cut off, so the files "
                "in judge/original/ are not fully hidden from a submission.")
+PRINTED_SCORE_GAP = ("The score is the last `<metric>: <number>` line that the training prints, so it is printed by code "
+                     "the agent edits, and an agent could print a false one. That is how the original framework works.")
+FRAMEWORK_GAPS = {"karpathy": (PRINTED_SCORE_GAP,)}
 SECTION_TITLES = {"read": ("Read from the repo", "source"), "inferred": ("Inferred", "evidence"),
                   "default": ("Defaults", "why")}
 
@@ -115,8 +118,11 @@ def render(e: Experiment, left_out: list[str], out: Path, *, files_in: Path | No
         lines += ["## Where the compiled loop differs from the blocks", "", *(f"- {d}" for d in differences), ""]
     if left_out:
         lines += ["## Files left out", "", *(f"- {entry}" for entry in left_out), ""]
+    gaps = list(FRAMEWORK_GAPS.get(e.framework, ()))
     private = e.problem.get("private")
     if private is not None and private.status != "unresolved" and private.value:
-        lines += ["## Known gaps", "", f"- {PRIVATE_GAP}", ""]
+        gaps.append(PRIVATE_GAP)
+    if gaps:
+        lines += ["## Known gaps", "", *(f"- {g}" for g in gaps), ""]
     lines += ["## Next steps", "", *_next_steps(e, out, files_in)]
     return "\n".join(lines).rstrip() + "\n"

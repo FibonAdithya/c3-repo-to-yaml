@@ -40,13 +40,6 @@ def _common():
     return _COMMON[0]
 
 
-def _score(value) -> float | None:
-    """The metric as OpenEvolve's get_fitness_score reads combined_score: a boolean is a flag, not a score."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
-
-
 def _feedback(metrics: dict, artifacts: dict) -> str:
     lines = ["metrics: " + json.dumps(metrics, sort_keys=True)]
     for name, text in artifacts.items():
@@ -81,7 +74,9 @@ def evaluate(version: str) -> dict:
                 and isinstance(data.get("artifacts"), dict)):
             return common.result(None, config, "crashed", f"the evaluator exited without a result.\n{tail}")
         metrics, artifacts = data["metrics"], data["artifacts"]
-        return common.result(_score(metrics.get(config["metric"])), config, "valid", _feedback(metrics, artifacts))
+        # common.result refuses a boolean, NaN, infinity and anything that is not a number, as OpenEvolve's
+        # get_fitness_score does.
+        return common.result(metrics.get(config["metric"]), config, "valid", _feedback(metrics, artifacts))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

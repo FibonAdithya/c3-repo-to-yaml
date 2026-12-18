@@ -83,11 +83,32 @@ def test_dockerfile_quotes_each_requirement():
     assert shlex.split(run[4:]) == ["pip", "install", "--no-cache-dir", "numpy>=1.22", "scipy"]
 
 
-@pytest.mark.parametrize("kwargs", [{"coral": True}, {"project": True}, {"prepare": "python prepare.py"},
-                                    {"files": ["a.txt"]}])
-def test_dockerfile_options_of_later_tasks_are_not_built(kwargs):
+def test_dockerfile_option_of_a_later_task_is_not_built():
     with pytest.raises(NotImplementedError):
-        dockerfile(["scipy"], **kwargs)
+        dockerfile(["scipy"], coral=True)
+
+
+def test_dockerfile_for_a_project_syncs_then_prepares_with_home_set():
+    text = dockerfile(["torch"], project=True, prepare="/opt/problem/.venv/bin/python prepare.py",
+                      files=["pyproject.toml", "uv.lock", "prepare.py"])
+    lines = text.splitlines()
+    assert lines[0] == "FROM python:3.12-slim-bookworm"
+    assert "RUN pip install --no-cache-dir uv==0.11.26" in lines
+    copies = [line for line in lines if line.startswith("COPY ")]
+    assert copies == ['COPY ["pyproject.toml", "/opt/problem/pyproject.toml"]', 'COPY ["uv.lock", "/opt/problem/uv.lock"]',
+                      'COPY ["prepare.py", "/opt/problem/prepare.py"]']
+    sync = lines.index("RUN uv sync --no-install-project --frozen && uv cache clean")
+    home = lines.index("ENV HOME=/opt/home")
+    prepare = lines.index("RUN /opt/problem/.venv/bin/python prepare.py")
+    assert max(lines.index(c) for c in copies) < sync < home < prepare
+    assert "torch" not in text                      # uv sync installs from pyproject.toml, not from the list
+
+
+def test_dockerfile_without_a_lock_is_not_frozen_and_plain_prepare_uses_pip():
+    assert "--frozen" not in dockerfile([], project=True, files=["pyproject.toml"])
+    text = dockerfile(["numpy"], prepare="python3 prepare.py", files=["prepare.py"])
+    assert "RUN pip install --no-cache-dir numpy" in text and "uv" not in text
+    assert text.index("ENV HOME=/opt/home") < text.index("RUN python3 prepare.py")
 
 
 def test_openevolve_import_is_added_to_requirements(tmp_path):

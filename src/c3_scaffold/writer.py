@@ -8,24 +8,28 @@ import json
 import math
 import os
 import posixpath
+import shlex
 import shutil
 import stat
 import tempfile
+import tomllib
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Callable
 
 from c3_scaffold import report
 from c3_scaffold.blocks import BLOCKS, effective_exchange
 from c3_scaffold.compiler import compile_loop, default_settings
-from c3_scaffold.deps import dockerfile
+from c3_scaffold.deps import HOME, dockerfile
 from c3_scaffold.model import HEADER, Experiment, ExperimentError, Field, load, save
+from c3_scaffold.readers.karpathy import adapter_command
 from c3_scaffold.yamlio import dump_all
 
 UNRESOLVED = "UNRESOLVED"
 DEFAULT_IMAGE = "python:3.12"
 EXPERIMENT = "experiment.yaml"
 PACKAGE = Path(__file__).parent
-ADAPTERS = {"openevolve": "openevolve_entry.py"}    # framework -> the adapter copied to judge/entry.py
 
 # What `c3 swarm start` leaves out (c3 docs, "Launch a Swarm"). Names are compared in lower case.
 CREDENTIAL_FILES = (".env", ".envrc", ".env.*", ".env-*", ".env~*", "*.env", ".npmrc", ".yarnrc", ".yarnrc.yml",
@@ -48,7 +52,7 @@ Where it disagrees with this header, follow this header.
       swarm submit {submit} "what you changed"
 
 - Only a submitted change is scored.{scoring}
-- The swarm keeps the results table and reverts changes that are not kept, so skip every step below about git
+{runs}- The swarm keeps the results table and reverts changes that are not kept, so skip every step below about git
   (commits, branches, resets) and about `results.tsv`.
 
 ---
@@ -80,10 +84,11 @@ def task_header(e: Experiment) -> str:
     scoring = ""
     if _value(metric) != UNRESOLVED and _value(direction) != UNRESOLVED:
         scoring = f" The evaluator measures `{metric.value}`; {direction.value} is better."
+    kind = FRAMEWORKS.get(e.framework)
     return TASK_HEADER.format(
         name=e.name, repo=e.source.get("repo", ""), task=e.source.get("task", "."),
         editable=", ".join(f"`{p}`" for p in paths) if isinstance(paths, list) else paths,
-        submit=_value(e.problem.get("submit")), scoring=scoring)
+        submit=_value(e.problem.get("submit")), scoring=scoring, runs=kind.header(e) if kind else "")
 
 
 # --- Reading the task folder ----------------------------------------------------------------------------------------
@@ -152,15 +157,17 @@ def _collect(task_dir: Path, root: Path, skip: Path) -> tuple[dict[str, bytes], 
     return kept, left
 
 
-def _layout(e: Experiment, task_files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    """The files of judge/original/ and of starter/ (TASK.md apart), by framework."""
-    if e.framework == "openevolve":
-        # `private` is ["."]: the whole task folder is the judge's, and agents get only the editable files.
-        editable = e.problem["editable"]
-        paths = [posixpath.normpath(p) for p in editable.value] if editable.status != "unresolved" else []
-        starter = {k: v for k, v in task_files.items() if any(k == p or k.startswith(p + "/") for p in paths)}
-        return dict(task_files), starter
-    raise ExperimentError(f"writing a swarm folder for {e.framework} is not built yet.")
+def _openevolve_layout(e: Experiment, task_files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """`private` is ["."]: the whole task folder is the judge's, and agents get only the editable files."""
+    editable = e.problem["editable"]
+    paths = [posixpath.normpath(p) for p in editable.value] if editable.status != "unresolved" else []
+    starter = {k: v for k, v in task_files.items() if any(k == p or k.startswith(p + "/") for p in paths)}
+    return dict(task_files), starter
+
+
+def _karpathy_layout(e: Experiment, task_files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """program.md tells the agent to read the other files, so agents get the whole problem folder too."""
+    return dict(task_files), dict(task_files)
 
 
 # --- Generated files ------------------------------------------------------------------------------------------------
@@ -174,11 +181,47 @@ def _image_digest(files: dict[str, bytes]) -> str:
     return digest.hexdigest()
 
 
-def _image_files(e: Experiment) -> dict[str, bytes]:
+def _plain_image(e: Experiment, original: Callable[[str], bytes | None]) -> dict[str, bytes]:
     deps = e.problem.get("dependencies")
     if deps is None or deps.status == "unresolved" or not deps.value:
         return {}
     return {"Dockerfile": dockerfile(list(deps.value)).encode()}
+
+
+def _has_project(original: Callable[[str], bytes | None]) -> bool:
+    """A pyproject.toml with a [project] table, which `uv sync` can install."""
+    data = original("pyproject.toml")
+    try:
+        return data is not None and isinstance(tomllib.loads(data.decode("utf-8")).get("project"), dict)
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+
+
+def _prepare_args(e: Experiment, project: bool) -> list[str] | None:
+    prepare = e.problem.get("prepare_command")
+    if prepare is None or prepare.status == "unresolved":
+        return None
+    return adapter_command(str(prepare.value), project=project)
+
+
+def _karpathy_image(e: Experiment, original: Callable[[str], bytes | None]) -> dict[str, bytes]:
+    """With a project or a prepare command: the Dockerfile and a copy of every file it copies, so that the image's
+    hash covers them. Otherwise the plain pip image."""
+    deps = e.problem.get("dependencies")
+    if deps is None or deps.status == "unresolved":
+        return {}
+    project = _has_project(original)
+    prepare = _prepare_args(e, project)
+    if not project and prepare is None:
+        return _plain_image(e, original)
+    protected = e.problem.get("protected")
+    names = (["pyproject.toml", "uv.lock"] if project else []) + \
+        (list(protected.value) if protected is not None and protected.status != "unresolved" else [])
+    copied = {n: original(n) for n in dict.fromkeys(posixpath.normpath(n) for n in names)}
+    copied = {n: data for n, data in copied.items() if data is not None}
+    text = dockerfile(list(deps.value), project=project, prepare=shlex.join(prepare) if prepare else None,
+                      files=list(copied))
+    return {"Dockerfile": text.encode(), **copied}
 
 
 def _image(e: Experiment, files: dict[str, bytes]) -> Field:
@@ -212,12 +255,46 @@ def _evaluator_doc(e: Experiment) -> dict:
     return {"kind": "Function", "metadata": {"name": "evaluator"}, "spec": spec}
 
 
-def _judge_config(e: Experiment) -> dict:
+def _judge_config(e: Experiment, original: Callable[[str], bytes | None]) -> dict:
     p = e.problem
     config = {name: _value(p.get(name)) for name in ("metric", "direction", "editable", "timeout_seconds")}
-    if e.framework == "openevolve":
-        config.update(evaluator=_value(p.get("evaluator")), program=_value(p.get("submit")))
-    return config
+    return {**config, **FRAMEWORKS[e.framework].config(e, original)}
+
+
+def _openevolve_config(e: Experiment, original: Callable[[str], bytes | None]) -> dict:
+    return {"evaluator": _value(e.problem.get("evaluator")), "program": _value(e.problem.get("submit"))}
+
+
+def _karpathy_config(e: Experiment, original: Callable[[str], bytes | None]) -> dict:
+    """The run command as the argument list the adapter runs, and the image's HOME when our Dockerfile sets one."""
+    project = _has_project(original)
+    command = _value(e.problem.get("run_command"))
+    args = adapter_command(command, project=project) if command != UNRESOLVED else None
+    return {"command": args if args is not None else UNRESOLVED,
+            "home": HOME if project or _prepare_args(e, project) is not None else None}
+
+
+def _karpathy_header(e: Experiment) -> str:
+    return (f"- The evaluator runs the training (`{_value(e.problem.get('run_command'))}`) on its own machine and reads "
+            "the score\n  from its output. Do not run the training command yourself: edit, then submit, and the "
+            "evaluator trains\n  and scores your change.\n")
+
+
+@dataclass(frozen=True)
+class Framework:
+    """What the writer does differently for each framework."""
+    adapter: str                # copied to judge/entry.py
+    layout: Callable[[Experiment, dict[str, bytes]], tuple[dict[str, bytes], dict[str, bytes]]]  # original/, starter/
+    config: Callable[[Experiment, Callable[[str], bytes | None]], dict]     # keys of judge/config.json of its own
+    image: Callable[[Experiment, Callable[[str], bytes | None]], dict[str, bytes]]   # the files of image/
+    header: Callable[[Experiment], str]     # lines added to TASK.md's header
+
+
+FRAMEWORKS = {
+    "openevolve": Framework("openevolve_entry.py", _openevolve_layout, _openevolve_config, _plain_image,
+                            lambda e: ""),
+    "karpathy": Framework("karpathy_entry.py", _karpathy_layout, _karpathy_config, _karpathy_image, _karpathy_header),
+}
 
 
 def _blocking(e: Experiment) -> list[str]:
@@ -238,9 +315,13 @@ def _swarm_text(e: Experiment, folder: Path) -> str:
     return dump_all(docs, header=SWARM_HEADER)
 
 
-def _generate(e: Experiment, folder: Path) -> tuple[dict[str, bytes | None], dict[str, bytes]]:
-    """The regenerated files (None: the file must not exist) and the files of image/. Sets e.problem["image"]."""
-    image_files = _image_files(e)
+def _generate(e: Experiment, folder: Path, original: Callable[[str], bytes | None]) \
+        -> tuple[dict[str, bytes | None], dict[str, bytes]]:
+    """The regenerated files (None: the file must not exist) and the files of image/. Sets e.problem["image"].
+    `original` gives the bytes of a file of judge/original/ by its relative path, or None."""
+    if e.framework not in FRAMEWORKS:
+        raise ExperimentError(f"writing a swarm folder for {e.framework} is not built yet.")
+    image_files = FRAMEWORKS[e.framework].image(e, original)
     e.problem["image"] = _image(e, image_files)
     swarm = _swarm_text(e, folder)
     recent = None
@@ -249,7 +330,7 @@ def _generate(e: Experiment, folder: Path) -> tuple[dict[str, bytes | None], dic
     files = {
         "swarm.yaml": swarm.encode(),
         "evaluator.yaml": dump_all([_evaluator_doc(e)], header=EVALUATOR_HEADER).encode(),
-        "judge/config.json": (json.dumps(_judge_config(e), indent=2) + "\n").encode(),
+        "judge/config.json": (json.dumps(_judge_config(e, original), indent=2) + "\n").encode(),
         "recent.py": recent,
         "starter/TASK.md": (task_header(e) + str(_value(e.problem.get("instructions")))).encode(),
     }
@@ -296,16 +377,16 @@ def write_folder(e: Experiment, root: Path, out: Path, *, force: bool = False) -
     """Write the swarm folder for `e`, read from the repo at `root`. Return the repo files left out, with reasons."""
     root, out = Path(root), Path(out).absolute()
     _check_target(out, root, force)
-    if e.framework not in ADAPTERS:
+    if e.framework not in FRAMEWORKS:
         raise ExperimentError(f"writing a swarm folder for {e.framework} is not built yet.")
     task_files, left_out = _collect(root / e.source.get("task", "."), root, out)
     e.left_out = left_out
-    original, starter = _layout(e, task_files)
-    generated, image_files = _generate(e, out)          # raises before anything is written
+    original, starter = FRAMEWORKS[e.framework].layout(e, task_files)
+    generated, image_files = _generate(e, out, original.get)        # raises before anything is written
     files: dict[str, bytes] = {
         **{f"judge/original/{k}": v for k, v in original.items()},
         **{f"starter/{k}": v for k, v in starter.items()},
-        "judge/entry.py": (PACKAGE / "adapters" / ADAPTERS[e.framework]).read_bytes(),
+        "judge/entry.py": (PACKAGE / "adapters" / FRAMEWORKS[e.framework].adapter).read_bytes(),
         "judge/common.py": (PACKAGE / "adapters" / "common.py").read_bytes(),
         **{k: v for k, v in generated.items() if v is not None},
         **{f"image/{k}": v for k, v in image_files.items()},
@@ -340,6 +421,12 @@ def _check_editable_present(e: Experiment, out: Path) -> None:
                                   "Nothing was changed.")
 
 
+def _read_original(out: Path, name: str) -> bytes | None:
+    """A regular file of judge/original/, as compile finds it, or None."""
+    p = out / "judge" / "original" / posixpath.normpath(name)
+    return p.read_bytes() if p.is_file() and not p.is_symlink() else None
+
+
 def compile_folder(out: Path) -> Experiment:
     """Regenerate swarm.yaml, evaluator.yaml, judge/config.json, recent.py, image/, starter/TASK.md and REPORT.md from
     the folder's experiment.yaml. judge/original/, judge/entry.py and the rest of starter/ are left as they are. experiment.yaml is saved again
@@ -348,7 +435,7 @@ def compile_folder(out: Path) -> Experiment:
     e = load(out / EXPERIMENT)
     _check_editable_present(e, out)
     stored = e.problem.get("image")
-    generated, image_files = _generate(e, out)          # raises before anything is written
+    generated, image_files = _generate(e, out, lambda name: _read_original(out, name))   # raises before writing
     image = e.problem["image"]
     if stored is None or (stored.value, stored.status) != (image.value, image.status):
         save(e, out / EXPERIMENT)                       # _generate changes no other field of e

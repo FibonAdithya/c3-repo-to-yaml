@@ -262,11 +262,17 @@ def objective_name(config: dict) -> str:
     return config["metric"] if config["direction"] == "higher" else "neg_" + config["metric"]
 
 
-def result(score: float | None, config: dict, status: str, feedback: str) -> dict:
+def is_score(value) -> bool:
+    """A finite int or float. A boolean is a flag, not a score, and NaN and infinity cannot be ranked."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def result(score, config: dict, status: str, feedback: str) -> dict:
     """c3's {objectives, status, feedback, summary}. c3 maximises, so a lower-is-better score is negated and named
-    neg_<metric>. With no finite score there are no objectives, and a `valid` status becomes `invalid`."""
+    neg_<metric>. With no score (None, a boolean, NaN, infinity or anything that is not a number) there are no
+    objectives, and a `valid` status becomes `invalid`."""
     objectives = None
-    if score is not None and math.isfinite(score):
+    if is_score(score):
         value = float(score) if config["direction"] == "higher" else -float(score)
         objectives = {objective_name(config): value}
     if objectives is None and status == "valid":

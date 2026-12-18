@@ -3,6 +3,7 @@ made-up tasks in tmp_path; nothing here is from an analysed repo."""
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import sys
@@ -583,3 +584,129 @@ def test_failed_spawn_leaves_no_open_descriptor(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="no temporary file"):
         run_child_with_result([sys.executable, "-c", "pass"], str(tmp_path), 5, dict(os.environ))
     assert sorted(os.listdir("/proc/self/fd")) == before
+
+
+# --- result refuses what is not a number ----------------------------------------------------------------------------
+
+def test_result_refuses_a_boolean_nan_and_infinity():
+    config = {"metric": "m", "direction": "lower"}
+    for score in (True, False, math.nan, math.inf, -math.inf, "1.0"):
+        out = result(score, config, "valid", "")
+        assert out["objectives"] is None and out["status"] == "invalid", score
+    assert result(1, config, "valid", "")["objectives"] == {"neg_m": -1.0}
+
+
+# --- The Karpathy adapter -------------------------------------------------------------------------------------------
+
+def make_karpathy_judge(base: Path, train: str, *, metric: str = "val_bpb", direction: str = "lower",
+                        timeout: int = 30, home: str | None = None, extra: dict[str, str] | None = None) -> Path:
+    judge = base / "judge"
+    original = judge / "original"
+    original.mkdir(parents=True)
+    shutil.copy(ADAPTERS / "common.py", judge / "common.py")
+    shutil.copy(ADAPTERS / "karpathy_entry.py", judge / "entry.py")
+    (original / "train.py").write_text(train, encoding="utf-8")
+    for name, text in (extra or {}).items():
+        (original / name).write_text(text, encoding="utf-8")
+    config = {"metric": metric, "direction": direction, "editable": ["train.py"], "timeout_seconds": timeout,
+              "command": [sys.executable, "train.py"], "home": home}
+    (judge / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    return judge
+
+
+def karpathy_entry():
+    return entry_module_of(ADAPTERS / "karpathy_entry.py")
+
+
+def entry_module_of(path: Path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("karpathy_entry_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_last_metric():
+    last_metric = karpathy_entry().last_metric
+    assert last_metric("val_bpb: 3\nstep\nval_bpb:   1.25e0\n", "val_bpb") == 1.25
+    assert last_metric("my_val_bpb: 3\n", "val_bpb") is None
+    assert last_metric("val_bpb: -0.5", "val_bpb") == -0.5
+    assert last_metric("val_bpb: 0.0\n", "val_bpb") == 0.0
+    assert last_metric("val_bpb: 2 extra\nval_bpb: nan\n", "val_bpb") is None
+    assert last_metric("val_bpb: 1\nval_bpb: 2\nval_bpb: 3\n", "val_bpb") == 3.0
+
+
+def test_karpathy_scores_the_submitted_file_lower_is_negated(tmp_path):
+    judge = make_karpathy_judge(tmp_path, "print('val_bpb: 9')\n")
+    version = make_version(tmp_path, {"train.py": "print('---')\nprint('val_bpb:          0.997900')\n",
+                                      "prepare.py": "raise SystemExit(5)\n"})
+    out = entry(judge).evaluate(version)
+    assert out["status"] == "valid" and out["objectives"] == {"neg_val_bpb": -0.9979}
+
+
+def test_karpathy_reads_stderr_when_stdout_has_no_metric(tmp_path):
+    judge = make_karpathy_judge(tmp_path, "import sys\nprint('val_bpb: 2', file=sys.stderr)\n", direction="higher")
+    out = entry(judge).evaluate(make_version(tmp_path, {"train.py": "import sys\nprint('val_bpb: 4', file=sys.stderr)\n"}))
+    assert out["objectives"] == {"val_bpb": 4.0}
+
+
+def test_crash_with_a_printed_score_has_no_objectives(tmp_path):
+    judge = make_karpathy_judge(tmp_path, "")
+    version = make_version(tmp_path, {"train.py": "print('val_bpb: 0.5')\nraise SystemExit(1)\n"})
+    out = entry(judge).evaluate(version)
+    assert out["status"] == "crashed" and out["objectives"] is None
+    assert "code 1" in out["feedback"]
+
+
+def test_no_metric_line_is_invalid_with_the_output(tmp_path):
+    judge = make_karpathy_judge(tmp_path, "")
+    out = entry(judge).evaluate(make_version(tmp_path, {"train.py": "print('trained, no summary')\n"}))
+    assert out["status"] == "invalid" and out["objectives"] is None
+    assert "trained, no summary" in out["feedback"] and "val_bpb" in out["feedback"]
+
+
+def test_home_is_the_image_folder(tmp_path):
+    home = tmp_path / "opt-home"
+    home.mkdir()
+    judge = make_karpathy_judge(tmp_path, "", home=str(home), direction="higher")
+    version = make_version(tmp_path, {"train.py": "import os\nprint('home ' + os.environ['HOME'])\n"
+                                                  "print('val_bpb: ' + str(len(os.environ['HOME'])))\n"})
+    out = entry(judge).evaluate(version)
+    assert out["objectives"] == {"val_bpb": float(len(str(home)))}
+    assert f"home {home}" in out["feedback"]
+
+
+def test_karpathy_adapter_uses_no_shell(tmp_path):
+    judge = make_karpathy_judge(tmp_path, "")
+    config = json.loads((judge / "config.json").read_text())
+    config["command"] = ["echo", "val_bpb: 1; echo val_bpb: 2"]
+    (judge / "config.json").write_text(json.dumps(config))
+    out = entry(judge).evaluate(make_version(tmp_path, {"train.py": ""}))
+    assert out["status"] == "invalid"            # one argument, printed as given: not a line `val_bpb: <number>`
+    source = (ADAPTERS / "karpathy_entry.py").read_text()
+    assert "shell=True" not in source and "os.system" not in source
+    assert not re.search(r"^\s*(?:import|from)\s+c3_scaffold", source, re.M)
+
+
+def test_karpathy_submission_cannot_replace_other_files(tmp_path):
+    judge = make_karpathy_judge(tmp_path, "", extra={"prepare.py": "VALUE = 1\n"}, direction="higher")
+    version = make_version(tmp_path, {"train.py": "import prepare\nprint(f'val_bpb: {prepare.VALUE}')\n",
+                                      "prepare.py": "VALUE = 99\n"})
+    assert entry(judge).evaluate(version)["objectives"] == {"val_bpb": 1.0}
+
+
+def test_karpathy_normal_exit_asks_to_kill_only_the_childs_group(tmp_path, sent_signals):
+    judge = make_karpathy_judge(tmp_path, "")
+    entry(judge).evaluate(make_version(tmp_path, {"train.py": "print('val_bpb: 1')\n"}))
+    if sent_signals.active:
+        assert_safe_group_kills(sent_signals, os.getpgrp())
+
+
+@pytest.mark.signals
+def test_karpathy_timeout_gives_timeout(tmp_path):
+    judge = make_karpathy_judge(tmp_path, "", timeout=1)
+    version = make_version(tmp_path, {"train.py": "import time\nprint('val_bpb: 1', flush=True)\ntime.sleep(60)\n"})
+    started = time.monotonic()
+    out = entry(judge).evaluate(version)
+    assert out["status"] == "timeout" and out["objectives"] is None
+    assert time.monotonic() - started < 30

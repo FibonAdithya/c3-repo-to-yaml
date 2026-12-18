@@ -265,6 +265,9 @@ def read(root: Path, c: Candidate, config: Path | None) -> Experiment:
     if c.framework == "openevolve":
         from c3_scaffold.readers.openevolve import read_openevolve
         return read_openevolve(root, c, config)
-    if c.framework in ("karpathy", "coral"):
+    if c.framework == "karpathy":
+        from c3_scaffold.readers.karpathy import read_karpathy
+        return read_karpathy(root, c, config)
+    if c.framework == "coral":
         raise ExperimentError(f"the {c.framework} reader is not built yet.")
     raise ExperimentError(f"unknown framework {c.framework!r}.")
