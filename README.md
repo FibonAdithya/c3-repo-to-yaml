@@ -13,6 +13,9 @@ works, what we assumed about c3, what we would like the c3 team to confirm, and 
 `docs/how-it-works.html` shows the same steps with real output for three repos. Open it in a browser from a clone,
 because GitHub shows only its source.
 
+Coding agents start at `AGENTS.md` instead. It says what must not be broken and what needs a person, and
+`docs/agents/scaffold-a-repo.md` is the procedure for an agent that runs the tool on a repo for someone.
+
 ## Status
 
 - We built this on 2026-12-17 and 2026-12-18 against c3 v0.71.2, from the design in
@@ -430,6 +433,8 @@ coverage/           the repo list with pinned commits, the records, the tables a
 docs/how-it-works.html                              the steps above with real output
 docs/ai/specs/2026-12-17-c3-scaffold-design.md      the design, with the reason for each choice
 docs/ai/plans/2026-12-17-c3-scaffold.md             the build plan
+AGENTS.md                                           the guide for coding agents (CLAUDE.md points to it)
+docs/agents/scaffold-a-repo.md                      how an agent runs the tool on a repo for a user
 ```
 
 A new framework needs a detection rule, a reader, an adapter, one `Framework` record in `frameworks/` and, when its
