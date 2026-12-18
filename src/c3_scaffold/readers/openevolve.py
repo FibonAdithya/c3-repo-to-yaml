@@ -107,8 +107,8 @@ def _hardware(root: Path, task_dir: Path, files: list[str]) -> Field | None:
 
 def _model(cfg: _Config, dropped: list[dict]) -> Field:
     default = default_settings(row("openevolve"))["model"]
-    if cfg.error:
-        return field(default, "default", why=f"our default, because {cfg.error}")
+    if cfg.error:       # the config may name an OpenRouter model
+        return field(default, "unresolved", why=cfg.error)
     models: list[tuple[str, float, str, Any, str]] = []   # name, weight, key of the name, own api_base, key of the weight
     listed = cfg.get("llm.models")
     cfg.used.discard("llm.models")          # only the keys we use; the rest of each model is listed as dropped
@@ -155,9 +155,16 @@ def read_openevolve(root: Path, c: Candidate, config: Path | None) -> Experiment
     if config is None and len(c.configs) > 1:
         raise ExperimentError(f"{c.task.as_posix()} has several configs ({', '.join(p.as_posix() for p in c.configs)}); "
                               "choose one with --config.")
-    if config is None and c.configs:
-        config = c.configs[0]
-    cfg = _Config(root, task_dir, config)
+    if config is None and c.broken:
+        # A file that does not load may be the task's config, so every value a config sets is unresolved rather than
+        # OpenEvolve's default.
+        cfg = _Config(root, task_dir, c.broken[0])
+        others = [rel(task_dir / p, root) for p in c.broken[1:]]
+        cfg.error += ((f" (and {', '.join(others)} does not load either)" if others else "")
+                      + "; no config was chosen and this file may be the task's config, so correct it or choose a "
+                        "config with --config")
+    else:
+        cfg = _Config(root, task_dir, config if config is not None or not c.configs else c.configs[0])
     dropped: list[dict] = []
 
     # --- Problem
@@ -214,9 +221,9 @@ def read_openevolve(root: Path, c: Candidate, config: Path | None) -> Experiment
     settings = {k: field(v, "default", why="our default" if k in ("model", "usd", "minutes")
                          else "our fixed text" if k.endswith("_prompt") else "the value in c3's examples")
                 for k, v in default_settings(loop_values).items()}
-    if cfg.error:
+    if cfg.error:       # the config may set them, so they do not take c3's values
         for k in ("exploit", "inspirations", "bins", "every"):
-            settings[k].why += f", because {cfg.error}"
+            settings[k] = field(settings[k].value, "unresolved", why=cfg.error)
     else:
         exploit = _value(cfg, "database.exploitation_ratio", lambda v: _is_number(v) and 0 <= v <= 1,
                          "a number from 0 to 1")

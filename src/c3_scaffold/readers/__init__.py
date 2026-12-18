@@ -4,6 +4,7 @@ Nothing here imports or runs code from the analysed repo: Python files are parse
 `yaml.safe_load` and `yaml.compose`, and everything else is read as text.
 """
 import ast
+import dataclasses
 import os
 import posixpath
 import re
@@ -28,6 +29,9 @@ class Candidate:
     framework: str
     task: Path              # relative to the repo root; Path(".") for the root itself
     configs: list[Path]     # relative to the task folder
+    # YAML files beside the configs that do not load, relative to the task folder. Any of them may be the task's
+    # config, so the reader names them rather than take defaults.
+    broken: list[Path] = dataclasses.field(default_factory=list)
 
 
 # --- Reading files safely ------------------------------------------------------------------------------------------
@@ -295,15 +299,33 @@ def openevolve_configs(folder: Path) -> list[tuple[Path, dict]]:
     return sorted(found, key=lambda pair: pair[0].as_posix())
 
 
+def broken_yaml(folder: Path) -> list[Path]:
+    """YAML files in `folder` and `folder/configs` that do not load, relative to `folder`, sorted."""
+    found = []
+    for where in (folder, folder / "configs"):
+        if where.is_dir():
+            found += [p.relative_to(folder) for p in sorted(where.iterdir())
+                      if p.suffix in (".yaml", ".yml") and p.is_file() and load_yaml(p)[2]]
+    return sorted(found, key=lambda p: p.as_posix())
+
+
+def _states_max_iterations(path: Path) -> bool:
+    """A line of the file starts with `max_iterations:`, read as text (for a file that does not load as YAML)."""
+    text, _ = read_text(path)
+    return text is not None and re.search(r"^max_iterations\s*:", text, re.M) is not None
+
+
 def _openevolve(folder: Path) -> Candidate | None:
     if not (folder / "evaluator.py").is_file() or not _has_evaluate(folder / "evaluator.py"):
         return None
     configs = openevolve_configs(folder)
-    if not any("max_iterations" in doc for _, doc in configs):
+    broken = broken_yaml(folder)
+    if not any("max_iterations" in doc for _, doc in configs) and \
+            not any(_states_max_iterations(folder / p) for p in broken):
         trees = (parse_python(p)[0] for p in sorted(folder.glob("*.py")) if p.is_file())
         if not any(t is not None and imports_openevolve(t) for t in trees):
             return None
-    return Candidate("openevolve", Path("."), [p for p, _ in configs])
+    return Candidate("openevolve", Path("."), [p for p, _ in configs], broken)
 
 
 def detect(root: Path) -> list[Candidate]:
@@ -318,7 +340,7 @@ def detect(root: Path) -> list[Candidate]:
             found.append(Candidate("coral", task, [Path("task.yaml")]))
         oe = _openevolve(here)
         if oe is not None:
-            found.append(Candidate("openevolve", task, oe.configs))
+            found.append(Candidate("openevolve", task, oe.configs, oe.broken))
         programs = sorted(f for f in files if f.lower().endswith("program.md") and _is_karpathy(here / f))
         if programs:
             found.append(Candidate("karpathy", task, [Path(f) for f in programs]))

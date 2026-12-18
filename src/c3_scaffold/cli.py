@@ -76,7 +76,7 @@ def _config(c: Candidate, config: str | None) -> Path | None:
     if config is None:
         return None
     chosen = Path(os.path.normpath(config))
-    if chosen not in c.configs:
+    if chosen not in c.configs and chosen not in c.broken:      # a broken one is read, so that its error is shown
         listed = ", ".join(p.as_posix() for p in c.configs) or "none"
         raise ExperimentError(f"--config {config} is not a config of {c.task.as_posix()}; its configs are: {listed}.")
     return chosen
