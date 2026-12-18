@@ -1,8 +1,9 @@
 """`c3-scaffold check <folder>`: decide whether a swarm folder is ready to run.
 
 The steps run in order, and a failed step stops the later ones: no field is unresolved and every generated file is
-what experiment.yaml gives (the writer regenerates them in memory); c3's dry run accepts the folder; the hardware is one that `c3 list --all` names; the image exists; the generated evaluator gives the starter the
-score that the repo's own evaluator gives it. This is the only command that runs repo code, and it runs it only inside
+what experiment.yaml gives (the writer regenerates them in memory); c3's dry run accepts the folder; the hardware is
+one that `c3 list --all` names; the image exists; the generated evaluator gives the starter the score that the repo's
+own evaluator gives it. This is the only command that runs repo code, and it runs it only inside
 `docker run`, with no network, a read-only root file system and c3's HOME (a framework's own run may keep the
 image's HOME instead, where its data was prepared).
 
