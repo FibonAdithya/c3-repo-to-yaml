@@ -27,7 +27,8 @@ GOAL_DIRECTION = {"lowest": "lower", "minimise": "lower", "minimize": "lower", "
 # sentence or be followed by punctuation or a dash) or right after it (at most three spaces or punctuation marks
 # between). Goal words and articles match without case; the label keeps its case.
 GOAL_BEFORE = (r"\b(?i:(lowest|highest|minimi[sz]e|maximi[sz]e))\s+(?:(?i:the|a|an)\s+)?(?<!\w){label}"
-               r"(?=\s*$|[.,;:!)(\-–—])")     # the label ends its phrase: it is not a modifier of a following noun
+               r"(?=\s*$|[.,;:!)(]|\s+[-–—])")  # the label ends its phrase: not a modifier of a following noun
+# A dash counts only after whitespace: a hyphen attached to the label makes a compound word (val_bpb-based).
 GOAL_AFTER = r"(?<!\w){label}(?!\w)[^\w]{{0,3}}(?i:(lower is better|higher is better))\b"
 # A bound sentence that also holds one of these does not state the goal plainly, so it contests the label.
 CONTESTING = re.compile(r"\bnot\b|n't\b|\bnever\b|\bwithout\b|\bwhile\b|\binstead\b|\brather than\b|\?", re.I)

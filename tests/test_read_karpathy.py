@@ -455,7 +455,7 @@ def test_a_label_that_modifies_a_noun_is_not_bound(sentence):
     ("Get the lowest val_loss", "lower"), ("Get the lowest val_loss, always.", "lower"),
     ("Get the lowest val_loss; nothing else.", "lower"), ("Maximise val_loss!", "higher"),
     ("Get the lowest val_loss: the bits per byte.", "lower"), ("(Get the lowest val_loss)", "lower"),
-    ("Get the lowest val_loss(bpb).", "lower"), ("Get the lowest val_loss—always.", "lower"),
+    ("Get the lowest val_loss(bpb).", "lower"), ("Get the lowest val_loss — always.", "lower"), ("Get the lowest val_loss - always.", "lower"),
 ])
 def test_a_label_that_ends_its_phrase_is_bound(sentence, direction):
     assert md2(sentence, "^val_loss:")[:3] == ("val_loss", direction, "read")
@@ -527,3 +527,13 @@ def test_a_negated_editable_sentence_names_nothing(sentence, tmp_path):
 def test_a_negated_editable_sentence_beside_the_real_one(sentence, tmp_path):
     p = editable_of(sentence + "\n- `train.py` — the file you modify.\n", tmp_path)
     assert (p["editable"].value, p["editable"].status) == (["train.py"], "read")
+
+
+@pytest.mark.parametrize("sentence,expected", [
+    ("Get the highest val_bpb-based score.", (None, None, "unresolved")),
+    ("Get the lowest val_bpb-.", (None, None, "unresolved")),
+    ("Get the lowest val_bpb—always.", (None, None, "unresolved")),
+    ("Get the lowest val_bpb — nothing else matters.", ("val_bpb", "lower", "read")),
+])
+def test_a_dash_ends_the_label_only_after_whitespace(sentence, expected):
+    assert md2(sentence, "^val_bpb:")[:3] == expected
