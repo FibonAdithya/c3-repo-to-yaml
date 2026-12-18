@@ -3,8 +3,8 @@
 The steps run in order, and a failed step stops the later ones: no field is unresolved; c3's dry run accepts the
 folder; the hardware is one that `c3 list --all` names; the image exists; the generated evaluator gives the starter the
 score that the repo's own evaluator gives it. This is the only command that runs repo code, and it runs it only inside
-`docker run`, with no network, a read-only root file system and c3's HOME (a Karpathy-style repo's own run keeps
-the image's HOME, where its data was prepared).
+`docker run`, with no network, a read-only root file system and c3's HOME (a framework's own run may keep the
+image's HOME instead, where its data was prepared).
 
 Every external command goes through `run_command`. It never uses `subprocess.run(timeout=...)`: on a timeout it kills
 the one process it started and collects what is left. Each `docker run` also has its own time limit inside the
@@ -12,21 +12,21 @@ container, so a stuck evaluation ends without a signal from this side.
 """
 import json
 import math
-import posixpath
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
-from c3_scaffold import report
+from c3_scaffold import frameworks, report
+from c3_scaffold.frameworks import KEY
+from c3_scaffold.frameworks import problem_value as _value
 from c3_scaffold.model import Experiment, ExperimentError, load
 from c3_scaffold.yamlio import load_all
 
 EXPERIMENT = "experiment.yaml"
 STEPS = ("unresolved fields", "c3 dry run", "hardware", "image", "score")
 RELATIVE = 1e-6                 # the relative tolerance of a score comparison
-KEY = "c3_scaffold_score"       # the key of the JSON line that each `docker run` prints last
 C3_SECONDS = 300                # a c3 command: whoami, the dry run, list
 DOCKER_SECONDS = 120            # a docker command that runs no repo code
 CONTAINER_EXTRA = 60            # seconds a container may run beyond the task's timeout
@@ -131,11 +131,6 @@ def _evaluator_spec(folder: Path) -> dict:
                               f"`c3-scaffold compile {folder}`.") from None
 
 
-def _value(e: Experiment, name: str):
-    f = e.problem.get(name)
-    return None if f is None else f.value
-
-
 def _stale(what: str, written, wanted, folder: Path) -> str:
     return (f"evaluator.yaml names the {what} {written!r} but experiment.yaml says {wanted!r}; run "
             f"`c3-scaffold compile {folder}`")
@@ -222,30 +217,6 @@ def _image(e: Experiment, spec: dict, folder: Path, local: bool) -> Step:
 
 # --- The score ------------------------------------------------------------------------------------------------------
 
-# The repo's own OpenEvolve evaluator, from a pristine copy of judge/original/, on the program in a copy of starter/:
-# the program the agents start from, which the generated evaluator scores too.
-OPENEVOLVE_SCORE = """\
-import asyncio, importlib, inspect, json, math, os, shutil, sys
-evaluator, program, metric = sys.argv[1:4]
-shutil.copytree("/swarm/judge/original", "/home/job/original")
-shutil.copytree("/swarm/starter", "/home/job/starter")
-os.chdir("/home/job/original")
-sys.path.insert(0, os.path.dirname(evaluator))
-module = importlib.import_module(os.path.splitext(os.path.basename(evaluator))[0])
-returned = module.evaluate(program)
-if inspect.isawaitable(returned):
-    async def wait(awaitable):
-        return await awaitable
-    returned = asyncio.run(wait(returned))
-metrics = returned if isinstance(returned, dict) else getattr(returned, "metrics", {})
-value = metrics.get(metric)
-try:
-    score = None if isinstance(value, bool) else float(value)
-except (TypeError, ValueError):
-    score = None
-print(json.dumps({"%s": score}))
-""" % KEY
-
 # The generated evaluator, loaded as c3 loads it, on a copy of starter/.
 GENERATED_SCORE = """\
 import importlib.util, json, os, shutil
@@ -257,56 +228,6 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 print(json.dumps({"%s": module.evaluate("/home/job/starter")}))
 """ % KEY
-
-
-# The repo's own Karpathy-style run, as program.md writes it, through the shell: in a writable copy of judge/original/
-# with the starter's editable files over it. The metric is read as program.md reads it, with grep and tail -n 1, and
-# printed as our JSON line. Arguments: the run command, the metric, then the editable paths.
-KARPATHY_SCORE = """\
-set -u
-run=$1; metric=$2; shift 2
-mkdir -p /home/job/work
-cp -R /swarm/judge/original/. /home/job/work/
-for p in "$@"; do
-  rm -rf "/home/job/work/$p"
-  mkdir -p "$(dirname "/home/job/work/$p")"
-  cp -R "/swarm/starter/$p" "/home/job/work/$p"
-done
-cd /home/job/work
-sh -c "$run" > /home/job/run.log 2>&1
-echo "the run exited with code $?; its last lines:" >&2
-tail -n 20 /home/job/run.log >&2
-value=$(grep "^$metric:" /home/job/run.log | tail -n 1 | sed "s/^[^:]*:[[:space:]]*//")
-printf '{"%%s": %%s}\\n' "%s" "${value:-null}"
-""" % KEY
-# The repo's command may be `uv run ...`. The run has no network, so uv must use the image's environment as it is.
-KARPATHY_ENV = {"UV_OFFLINE": "1", "UV_FROZEN": "1", "UV_NO_SYNC": "1",
-                "UV_PROJECT_ENVIRONMENT": "/opt/problem/.venv", "UV_CACHE_DIR": "/tmp/uv-cache"}
-
-
-@dataclass
-class RepoRun:
-    """The container command that prints the repo's own score on the starter, and how to run it."""
-    command: list[str]
-    env: dict[str, str]
-    c3_home: bool               # run with c3's HOME (/home/job); False keeps the image's own HOME
-
-
-def _openevolve_command(e: Experiment) -> RepoRun:
-    return RepoRun(["python", "-c", OPENEVOLVE_SCORE,
-                    posixpath.join("/home/job/original", str(_value(e, "evaluator"))),
-                    posixpath.join("/home/job/starter", str(_value(e, "submit"))), str(_value(e, "metric"))], {}, True)
-
-
-def _karpathy_command(e: Experiment) -> RepoRun:
-    """The data was prepared under the image's HOME, so this run keeps it; the generated run gets c3's HOME and the
-    adapter sets the image's HOME for the training, as on c3."""
-    return RepoRun(["sh", "-c", KARPATHY_SCORE, "sh", str(_value(e, "run_command")), str(_value(e, "metric")),
-                    *[posixpath.normpath(str(p)) for p in _value(e, "editable")]], dict(KARPATHY_ENV), False)
-
-
-# framework -> the repo's own run. CORAL comes later.
-REPO_SCORE = {"openevolve": _openevolve_command, "karpathy": _karpathy_command}
 
 
 def docker_run(folder: Path, image: str, command: list[str], seconds: int, local: bool, gpu: bool, *,
@@ -331,7 +252,7 @@ def _score_of(ran: Ran, label: str) -> tuple[object, str]:
 
 def _score(e: Experiment, spec: dict, folder: Path, local: bool, gpu: bool) -> tuple[Step, str]:
     """The step, and the verdict's qualifier ("" for none)."""
-    if e.framework not in REPO_SCORE:
+    if e.framework not in frameworks.FRAMEWORKS:
         return Step(STEPS[4], False, f"comparing scores for {e.framework} is not built yet"), ""
     if gpu:
         smi = run_command(["nvidia-smi"], DOCKER_SECONDS)
@@ -345,7 +266,7 @@ def _score(e: Experiment, spec: dict, folder: Path, local: bool, gpu: bool) -> t
         return run_command(docker_run(folder, spec["image"], command, inside, local, gpu, env=env, c3_home=c3_home),
                            inside + HOST_EXTRA)
 
-    repo = REPO_SCORE[e.framework](e)
+    repo = frameworks.get(e.framework).repo_run(e)
     originals = [_score_of(run(repo.command, repo.env, repo.c3_home), f"repo's run {i}") for i in (1, 2)]
     generated, note = _score_of(run(["python", "-c", GENERATED_SCORE]), "the generated run")
     metric, lower = str(_value(e, "metric")), _value(e, "direction") == "lower"

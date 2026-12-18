@@ -8,26 +8,21 @@ import json
 import math
 import os
 import posixpath
-import re
-import shlex
 import shutil
 import stat
 import tempfile
-import tomllib
-from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Callable
 
-from c3_scaffold import report
+from c3_scaffold import frameworks, report
 from c3_scaffold.blocks import BLOCKS, effective_exchange
 from c3_scaffold.compiler import compile_loop, default_settings
-from c3_scaffold.deps import HOME, dockerfile
+from c3_scaffold.frameworks import UNRESOLVED
+from c3_scaffold.frameworks import value as _value
 from c3_scaffold.model import HEADER, Experiment, ExperimentError, Field, load, save
-from c3_scaffold.readers.karpathy import adapter_command
 from c3_scaffold.yamlio import dump_all
 
-UNRESOLVED = "UNRESOLVED"
 DEFAULT_IMAGE = "python:3.12"
 EXPERIMENT = "experiment.yaml"
 PACKAGE = Path(__file__).parent
@@ -74,10 +69,6 @@ def function_timeout(seconds: int) -> str:
     return f"{math.ceil((seconds + 120) / 60)}m"
 
 
-def _value(f: Field | None):
-    return UNRESOLVED if f is None or f.status == "unresolved" else f.value
-
-
 def task_header(e: Experiment) -> str:
     editable = e.problem.get("editable")
     paths = _value(editable)
@@ -85,7 +76,7 @@ def task_header(e: Experiment) -> str:
     scoring = ""
     if _value(metric) != UNRESOLVED and _value(direction) != UNRESOLVED:
         scoring = f" The evaluator measures `{metric.value}`; {direction.value} is better."
-    kind = FRAMEWORKS.get(e.framework)
+    kind = frameworks.FRAMEWORKS.get(e.framework)
     return TASK_HEADER.format(
         name=e.name, repo=e.source.get("repo", ""), task=e.source.get("task", "."),
         editable=", ".join(f"`{p}`" for p in paths) if isinstance(paths, list) else paths,
@@ -158,19 +149,6 @@ def _collect(task_dir: Path, root: Path, skip: Path) -> tuple[dict[str, bytes], 
     return kept, left
 
 
-def _openevolve_layout(e: Experiment, task_files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    """`private` is ["."]: the whole task folder is the judge's, and agents get only the editable files."""
-    editable = e.problem["editable"]
-    paths = [posixpath.normpath(p) for p in editable.value] if editable.status != "unresolved" else []
-    starter = {k: v for k, v in task_files.items() if any(k == p or k.startswith(p + "/") for p in paths)}
-    return dict(task_files), starter
-
-
-def _karpathy_layout(e: Experiment, task_files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    """program.md tells the agent to read the other files, so agents get the whole problem folder too."""
-    return dict(task_files), dict(task_files)
-
-
 # --- Generated files ------------------------------------------------------------------------------------------------
 
 def _image_digest(files: dict[str, bytes]) -> str:
@@ -180,52 +158,6 @@ def _image_digest(files: dict[str, bytes]) -> str:
         raw = name.encode()
         digest.update(f"{len(raw)}:".encode() + raw + f"{len(files[name])}:".encode() + files[name])
     return digest.hexdigest()
-
-
-def _plain_image(e: Experiment, original: Callable[[str], bytes | None]) -> dict[str, bytes]:
-    deps = e.problem.get("dependencies")
-    if deps is None or deps.status == "unresolved" or not deps.value:
-        return {}
-    return {"Dockerfile": dockerfile(list(deps.value)).encode()}
-
-
-def _has_project(original: Callable[[str], bytes | None]) -> bool:
-    """A pyproject.toml with a [project] table, which `uv sync` can install."""
-    data = original("pyproject.toml")
-    try:
-        return data is not None and isinstance(tomllib.loads(data.decode("utf-8")).get("project"), dict)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return False
-
-
-def _prepare_args(e: Experiment, project: bool) -> list[str] | None:
-    prepare = e.problem.get("prepare_command")
-    if prepare is None or prepare.status == "unresolved":
-        return None
-    if re.search(r"[\r\n]", str(prepare.value)):
-        raise ExperimentError("problem.prepare_command holds a line break; it becomes one RUN line of the Dockerfile, "
-                              "so write it on one line.")
-    return adapter_command(str(prepare.value), project=project)
-
-
-def _karpathy_image(e: Experiment, original: Callable[[str], bytes | None]) -> dict[str, bytes]:
-    """With a project or a prepare command: the Dockerfile and a copy of every file it copies, so that the image's
-    hash covers them. Otherwise the plain pip image."""
-    deps = e.problem.get("dependencies")
-    if deps is None or deps.status == "unresolved":
-        return {}
-    project = _has_project(original)
-    prepare = _prepare_args(e, project)
-    if not project and prepare is None:
-        return _plain_image(e, original)
-    protected = e.problem.get("protected")
-    names = (["pyproject.toml", "uv.lock"] if project else []) + \
-        (list(protected.value) if protected is not None and protected.status != "unresolved" else [])
-    copied = {n: original(n) for n in dict.fromkeys(posixpath.normpath(n) for n in names)}
-    copied = {n: data for n, data in copied.items() if data is not None}
-    text = dockerfile(list(deps.value), project=project, prepare=shlex.join(prepare) if prepare else None,
-                      files=list(copied))
-    return {"Dockerfile": text.encode(), **copied}
 
 
 def _image(e: Experiment, files: dict[str, bytes]) -> Field:
@@ -262,43 +194,7 @@ def _evaluator_doc(e: Experiment) -> dict:
 def _judge_config(e: Experiment, original: Callable[[str], bytes | None]) -> dict:
     p = e.problem
     config = {name: _value(p.get(name)) for name in ("metric", "direction", "editable", "timeout_seconds")}
-    return {**config, **FRAMEWORKS[e.framework].config(e, original)}
-
-
-def _openevolve_config(e: Experiment, original: Callable[[str], bytes | None]) -> dict:
-    return {"evaluator": _value(e.problem.get("evaluator")), "program": _value(e.problem.get("submit"))}
-
-
-def _karpathy_config(e: Experiment, original: Callable[[str], bytes | None]) -> dict:
-    """The run command as the argument list the adapter runs, and the image's HOME when our Dockerfile sets one."""
-    project = _has_project(original)
-    command = _value(e.problem.get("run_command"))
-    args = adapter_command(command, project=project) if command != UNRESOLVED else None
-    return {"command": args if args is not None else UNRESOLVED,
-            "home": HOME if project or _prepare_args(e, project) is not None else None}
-
-
-def _karpathy_header(e: Experiment) -> str:
-    return (f"- The evaluator runs the training (`{_value(e.problem.get('run_command'))}`) on its own machine and reads "
-            "the score\n  from its output. Do not run the training command yourself: edit, then submit, and the "
-            "evaluator trains\n  and scores your change.\n")
-
-
-@dataclass(frozen=True)
-class Framework:
-    """What the writer does differently for each framework."""
-    adapter: str                # copied to judge/entry.py
-    layout: Callable[[Experiment, dict[str, bytes]], tuple[dict[str, bytes], dict[str, bytes]]]  # original/, starter/
-    config: Callable[[Experiment, Callable[[str], bytes | None]], dict]     # keys of judge/config.json of its own
-    image: Callable[[Experiment, Callable[[str], bytes | None]], dict[str, bytes]]   # the files of image/
-    header: Callable[[Experiment], str]     # lines added to TASK.md's header
-
-
-FRAMEWORKS = {
-    "openevolve": Framework("openevolve_entry.py", _openevolve_layout, _openevolve_config, _plain_image,
-                            lambda e: ""),
-    "karpathy": Framework("karpathy_entry.py", _karpathy_layout, _karpathy_config, _karpathy_image, _karpathy_header),
-}
+    return {**config, **frameworks.get(e.framework).judge_config(e, original)}
 
 
 def _blocking(e: Experiment) -> list[str]:
@@ -323,9 +219,9 @@ def _generate(e: Experiment, folder: Path, original: Callable[[str], bytes | Non
         -> tuple[dict[str, bytes | None], dict[str, bytes]]:
     """The regenerated files (None: the file must not exist) and the files of image/. Sets e.problem["image"].
     `original` gives the bytes of a file of judge/original/ by its relative path, or None."""
-    if e.framework not in FRAMEWORKS:
+    if e.framework not in frameworks.FRAMEWORKS:
         raise ExperimentError(f"writing a swarm folder for {e.framework} is not built yet.")
-    image_files = FRAMEWORKS[e.framework].image(e, original)
+    image_files = frameworks.get(e.framework).image(e, original)
     e.problem["image"] = _image(e, image_files)
     swarm = _swarm_text(e, folder)
     recent = None
@@ -381,16 +277,16 @@ def write_folder(e: Experiment, root: Path, out: Path, *, force: bool = False) -
     """Write the swarm folder for `e`, read from the repo at `root`. Return the repo files left out, with reasons."""
     root, out = Path(root), Path(out).absolute()
     _check_target(out, root, force)
-    if e.framework not in FRAMEWORKS:
+    if e.framework not in frameworks.FRAMEWORKS:
         raise ExperimentError(f"writing a swarm folder for {e.framework} is not built yet.")
     task_files, left_out = _collect(root / e.source.get("task", "."), root, out)
     e.left_out = left_out
-    original, starter = FRAMEWORKS[e.framework].layout(e, task_files)
+    original, starter = frameworks.get(e.framework).layout(e, task_files)
     generated, image_files = _generate(e, out, original.get)        # raises before anything is written
     files: dict[str, bytes] = {
         **{f"judge/original/{k}": v for k, v in original.items()},
         **{f"starter/{k}": v for k, v in starter.items()},
-        "judge/entry.py": (PACKAGE / "adapters" / FRAMEWORKS[e.framework].adapter).read_bytes(),
+        "judge/entry.py": (PACKAGE / "adapters" / frameworks.get(e.framework).adapter).read_bytes(),
         "judge/common.py": (PACKAGE / "adapters" / "common.py").read_bytes(),
         **{k: v for k, v in generated.items() if v is not None},
         **{f"image/{k}": v for k, v in image_files.items()},

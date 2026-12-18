@@ -16,6 +16,7 @@ import pytest
 from c3_scaffold import check as check_module
 from c3_scaffold.check import KEY, Ran, Step, check, compare, last_json, run_command
 from c3_scaffold.cli import main
+from c3_scaffold.frameworks import karpathy as karpathy_framework
 from c3_scaffold.model import load, save
 
 ROOT = Path(__file__).parent / "fixtures" / "repos" / "openevolve"
@@ -439,14 +440,14 @@ def test_karpathy_repo_runs_keep_the_image_home_and_the_generated_run_gets_c3s(m
         assert "HOME" not in env_of(c)
         assert env_of(c) == {"UV_OFFLINE": "1", "UV_FROZEN": "1", "UV_NO_SYNC": "1",
                              "UV_PROJECT_ENVIRONMENT": "/opt/problem/.venv", "UV_CACHE_DIR": "/tmp/uv-cache"}
-        script_at = c.index(check_module.KARPATHY_SCORE)
+        script_at = c.index(karpathy_framework.KARPATHY_SCORE)
         assert c[script_at - 2:script_at] == ["sh", "-c"]
         assert c[script_at + 1:] == ["sh", "uv run train.py", "val_bpb", "train.py"]     # as program.md writes it
     assert env_of(generated) == {"HOME": "/home/job"}
 
 
 def test_karpathy_score_is_read_with_grep_and_tail():
-    script = check_module.KARPATHY_SCORE
+    script = karpathy_framework.KARPATHY_SCORE
     assert 'grep "^$metric:"' in script and "tail -n 1" in script and 'sh -c "$run"' in script
     assert "last_metric" not in script
 
