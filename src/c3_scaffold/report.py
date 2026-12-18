@@ -82,16 +82,29 @@ def _table(rows: list[tuple[str, str, str]], header: tuple[str, str, str]) -> li
     return lines
 
 
-def _next_steps(e: Experiment, out: Path, files_in: Path) -> list[str]:
+def _next_steps(e: Experiment, out: Path, files_in: Path, ready: bool, rescaffold: bool) -> list[str]:
+    """For a folder that is not ready the list ends at settling its points, so it names no command that starts a run:
+    c3's dry run accepts placeholder values such as `UNRESOLVED`, so it would not stop the user."""
     steps = ["To change a value, edit experiment.yaml (set its status to read) and run "
              f"`c3-scaffold compile {out}`."]
+    if not ready:
+        again = f" For a point that says so, {RESCAFFOLD} instead." if rescaffold else ""
+        steps.append(f"Settle the points under \"To settle\", then run `c3-scaffold compile {out}`.{again} The new "
+                     "REPORT.md then gives the steps up to the run.")
+        return [f"{i}. {s}" for i, s in enumerate(steps, 1)]
     image = e.problem.get("image")
     if (Path(files_in) / "image" / "Dockerfile").is_file() and image is not None and image.status != "unresolved":
         steps.append(f"Build and push the image:\n\n    docker build -t {image.value} {out}/image\n"
                      f"    docker push {image.value}\n")
-    steps.append(f"Check the folder with c3:\n\n    cd {out} && c3 swarm start swarm.yaml --dry-run\n")
+    steps.append("Optionally, take a quick look with c3's dry run. It checks the file's structure only and accepts "
+                 "placeholder values, so it is weaker than `c3-scaffold check` in the next step:\n\n"
+                 f"    cd {out} && c3 swarm start swarm.yaml --dry-run\n")
+    steps.append("Check the folder. This runs c3's dry run, looks up the hardware and the image, and compares the "
+                 "starter's score under the generated evaluator with the repo's own (in Docker):\n\n"
+                 f"    c3-scaffold check {out}\n")
     steps.append("Store the OpenRouter key once, if it is not stored yet:\n\n    c3 secret set OPENROUTER_API_KEY\n")
-    steps.append(f"Start the run:\n\n    cd {out} && c3 swarm start swarm.yaml\n")
+    steps.append("Start the run, only once `c3-scaffold check` gave a verdict that begins with \"ready\":\n\n"
+                 f"    cd {out} && c3 swarm start swarm.yaml\n")
     return [f"{i}. {s}" for i, s in enumerate(steps, 1)]
 
 
@@ -128,5 +141,5 @@ def render(e: Experiment, left_out: list[str], out: Path, *, files_in: Path | No
         gaps.append(PRIVATE_GAP.format(folder=kind.private_folder if kind is not None else "judge/original/"))
     if gaps:
         lines += ["## Known gaps", "", *(f"- {g}" for g in gaps), ""]
-    lines += ["## Next steps", "", *_next_steps(e, out, files_in)]
+    lines += ["## Next steps", "", *_next_steps(e, out, files_in, not reasons, rescaffold)]
     return "\n".join(lines).rstrip() + "\n"
