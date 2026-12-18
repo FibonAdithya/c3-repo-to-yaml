@@ -198,6 +198,27 @@ def _grid(header: list[str], rows: list[list]) -> list[str]:
     return [_line(header), _line(["---"] + ["---:"] * (len(header) - 1)), *(_line(r) for r in rows)]
 
 
+KINDS = ("candidate", "refused", "unrecognised", "fetch_failed")
+NEEDED = {"candidate": ("framework", "task", "status", "why"), "refused": ("framework", "task")}
+
+
+def check_records(rows, shown: str) -> list[dict]:
+    """`rows` if they have the shape that `run` gives and `table` reads, else ExperimentError naming the first fault."""
+    if not isinstance(rows, list):
+        raise ExperimentError(f"{shown} must hold a JSON list of records, not {type(rows).__name__}.")
+    for i, r in enumerate(rows):
+        where = f"{shown}: record {i + 1}"
+        if not isinstance(r, dict) or r.get("kind") not in KINDS:
+            raise ExperimentError(f"{where} must be an object whose kind is one of {', '.join(KINDS)}.")
+        missing = [k for k in ("line", "repo", "commit", "group", *NEEDED.get(r["kind"], ())) if k not in r]
+        if missing:
+            raise ExperimentError(f"{where} ({r['kind']}) has no {', '.join(missing)}.")
+        if r["kind"] == "candidate" and not (isinstance(r["status"], dict) and isinstance(r["why"], dict)
+                                             and all(isinstance(v, dict) for v in r["status"].values())):
+            raise ExperimentError(f"{where} must have status as an object of sections and why as an object.")
+    return rows
+
+
 def metric_reason(why: str) -> str:
     return next((name for name, phrase in METRIC_REASONS if phrase in why), "other reason")
 

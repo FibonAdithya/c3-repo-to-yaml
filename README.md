@@ -129,17 +129,23 @@ direction in 21. In the other 17 the metric is unresolved: in 4 the file has no 
 and in 13 no `grep` label is bound to a goal sentence. For OpenEvolve's own 45 examples we read the evaluator, metric
 (44), timeout and prompt, and for CORAL's 392 tasks the grader, direction, timeout and instructions.
 
-These numbers are lower than the rough ones in the spec, because the rules were tightened after review (the reasons
-are at the end of `coverage/table.md`). The samples also flatter the rules. The frameworks' own examples are tidier
-than users' repos, and we found many of the Karpathy-style repos by searching GitHub for the phrase "the file you
-modify", which is the phrase our editable-file rule looks for.
+These numbers are lower than the rough ones in the spec. For the Karpathy-style repos the reason is that the rules were
+tightened after review. For the third-party OpenEvolve repos three repos could not be fetched within 60 seconds, and
+in eight the sample's folder holds nothing that `detect` recognises as an OpenEvolve task. The end of
+`coverage/table.md` gives the reasons in full.
+
+The samples are easier for the rules than typical repos. The frameworks' own examples are written more uniformly than
+users' repos, and we found many of the Karpathy-style repos by searching GitHub for the phrase "the file you modify",
+which is the phrase our editable-file rule looks for, so the sample contains more repos that use it than a random
+sample would.
 
 **Hand check.** We read the whole `program.md` of each of the 21 candidates whose metric and direction were read, and
 compared our reading with the reader's value. All 21 metrics and directions are right, and so are the 18 run commands
 and the 18 editable files that were read for them. We therefore found no wrong value and changed no rule. Two of the
-21 files are leftover copies of Karpathy's original in repos that have moved on, so their values are right for the
-file but the folder would not be ready. `coverage/hand-check.md` gives each check and ten unresolved candidates whose
-goal a person can read but the rules miss.
+21 files are copies of Karpathy's original in repos that now hold a different task, so the file is left over from an
+earlier use of the repo; their values are right for the file, but the folder would not be ready.
+`coverage/hand-check.md` quotes the line behind each value, says how we read the files, and lists ten unresolved
+candidates whose goal a person can read but the rules miss.
 
 ## Known gaps
 

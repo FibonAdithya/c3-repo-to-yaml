@@ -328,8 +328,10 @@ def _start_problem(command: str) -> str | None:
     if args[:2] == ["uv", "run"]:
         # The adapter runs the image's Python in place of `uv run`, so only Python itself or a .py file may follow.
         # A word starting with "-" is an option to uv run, which adapter_command refuses.
-        after = args[2] if len(args) > 2 else ""
-        if after in ("python", "python3") or after.endswith(".py") or after.startswith("-") or not after:
+        if len(args) == 2:
+            return "nothing follows `uv run`, so there is no program to run"
+        after = args[2]
+        if after in ("python", "python3") or after.endswith(".py") or after.startswith("-"):
             return None
         return (f"`uv run` is followed by `{after}`, and the adapter runs only `uv run python`, `uv run python3` or "
                 "`uv run <file>.py` (it calls the image's Python in place of uv run, so another program would not "

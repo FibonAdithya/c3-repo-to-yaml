@@ -175,6 +175,7 @@ def coverage_command(args: argparse.Namespace) -> int:
             rows = json.loads(Path(args.from_records).read_text(encoding="utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as err:
             raise ExperimentError(f"{args.from_records} is not a JSON file of records: {err}") from None
+        rows = coverage.check_records(rows, args.from_records)
     else:
         rows = coverage.run(Path(args.list), Path(args.cache) if args.cache else coverage.default_cache())
         if args.records is not None:

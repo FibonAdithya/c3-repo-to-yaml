@@ -3,8 +3,9 @@
 We ran `uv run c3-scaffold coverage coverage/repos.txt --cache <cache folder> --records coverage/records.json` on
 2026-12-18. The rules are those of commit `a11a77e`, the last change to a rule; the commit that adds the coverage
 command changes the readers only in that Python's warnings about a repo's code are no longer printed. The first run,
-with an empty cache, took 106 s. A run from the filled cache takes 81 s, most of it spent on the three repos that hit
-the 60-second fetch limit every time. We regenerate the tables below without fetching with
+with an empty cache, took 106 s. A run from the filled cache takes 81 s. Most of that is spent on the three repos that
+hit the 60-second fetch limit every time: the same run with those three lines removed from a copy of the list took
+13 s. We regenerate the tables below without fetching with
 `uv run c3-scaffold coverage --from-records coverage/records.json`.
 
 These numbers come from the final rules, so they replace the rough numbers in the spec's "What we measured". Where
@@ -288,16 +289,19 @@ above replace them.
   list: no shell operators, nothing but `2>&1` after the `.log` target, a start the adapter knows (`python`, `bash`,
   `uv run` followed by Python or a `.py` file), and a pipe into `tee` makes the command unresolved. The editable count
   fell because a sentence must name exactly one path and the file must exist in the repo. The denominators also
-  differ: the list has 40 repos, and at the commits we pinned two of them have no `program.md` that `detect`
-  recognises (`kousun12/darwin-derby` has none at its root, and `shivam2003-dev/cv-road-lane` has none of the
+  differ. The sample file `coverage/samples/karpathy.txt` has 40 distinct lines while the spec counts 39 repos, and we
+  do not know why the spec counts one fewer. At the commits we pinned, two of the 40 repos have no `program.md` that
+  `detect` recognises (`kousun12/darwin-derby` has none at its root, and `shivam2003-dev/cv-road-lane` has none of the
   markers `results.tsv`, `grep`, `git reset` and `LOOP FOREVER`).
-- **Third-party OpenEvolve repos.** The spec found a standard evaluator in 13 of 21 repos. We now get a candidate in
-  10 of 21: three repos did not fetch within 60 seconds, and in eight the sample's folder holds nothing that `detect`
-  recognises. `detect` needs a file named `evaluator.py` with a top-level `evaluate` that takes at most one argument,
-  and beside it a config with `max_iterations` or a Python file that imports OpenEvolve. Four of the eight sample paths
-  are OpenEvolve's own module `openevolve/evaluator.py` (the framework's `Evaluator` class) inside a copy of the
-  framework, which is not a task. Two put `evaluate` in a file with another name, and the other two hold no top-level
-  `evaluate`.
+- **Third-party OpenEvolve repos.** The spec found a standard evaluator / loop settings beside it / a dependency file
+  in 13 / 10 / 3 of 21 repos. We now get a candidate in 10 of 21; of those 10, 9 have an OpenEvolve config in the task
+  folder or its `configs/` folder, and 2 have `problem.dependencies` read from a dependency file. We get a candidate
+  in only 10 of 21 because three repos did not fetch within 60 seconds, and in eight the sample's folder holds nothing
+  that `detect` recognises. `detect` needs a file named `evaluator.py` with a top-level `evaluate` that takes at most
+  one argument, and beside it a config with `max_iterations` or a Python file that imports OpenEvolve. Four of the
+  eight sample paths are OpenEvolve's own module `openevolve/evaluator.py` (the framework's `Evaluator` class) inside
+  a copy of the framework, which is not a task. Two put `evaluate` in a file with another name, and the other two hold
+  no top-level `evaluate`.
 - **OpenEvolve's own examples.** The spec found the evaluator, loop settings, timeout and prompt in 45 of 45. We read
   the evaluator, timeout, prompt and `stop_after` in all 45 candidates as before. The spec's "dependency file, or
   standard library only" in 31 of 45 measured something else from our `problem.dependencies`, which is `read` from a

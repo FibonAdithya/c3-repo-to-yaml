@@ -312,3 +312,30 @@ def test_default_cache_follows_xdg(monkeypatch, tmp_path):
     assert coverage.default_cache() == tmp_path / "c3-scaffold" / "coverage"
     monkeypatch.delenv("XDG_CACHE_HOME")
     assert coverage.default_cache() == Path.home() / ".cache" / "c3-scaffold" / "coverage"
+
+
+# --- Fix round 1 -----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,reason", [
+    ("Try things.\n", "no grep label"),
+    ('grep "^loss:" run.log\n\nTry things.\n', "no bound goal sentence"),
+    ('grep "^loss:" run.log\n\nDo not get the lowest loss.\n', "contested"),
+    ('grep "^a:\\|^b:" run.log\n\nGet the lowest a.\n\nGet the highest b.\n', "several labels"),
+    ('grep "^loss:" run.log\n\nGet the lowest loss.\n\nGet the highest loss.\n', "conflicting directions"),
+])
+def test_each_metric_reason_class_matches_the_readers_text(text, reason):
+    from c3_scaffold.readers.karpathy import metric_and_direction
+    metric, _ = metric_and_direction(text, "program.md")
+    assert metric.status == "unresolved"
+    assert coverage.metric_reason(metric.why) == reason, metric.why
+
+
+@pytest.mark.parametrize("content", ['[{"kind": "candidate"}]', "{}", "[1]", '[{"kind": "elsewhere", "line": 1}]',
+                                     '[{"kind": "candidate", "line": 1, "repo": "r", "commit": "-", "group": "g", '
+                                     '"framework": "karpathy", "task": ".", "status": [], "why": {}}]'])
+def test_records_of_the_wrong_shape_are_refused(tmp_path, capsys, content):
+    records = tmp_path / "records.json"
+    records.write_text(content, encoding="utf-8")
+    assert main(["coverage", "--from-records", str(records)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and len(captured.err.strip().splitlines()) == 1 and "records.json" in captured.err

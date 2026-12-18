@@ -573,3 +573,9 @@ def test_uv_run_of_something_other_than_python_is_unresolved(text, word):
 def test_uv_run_of_python_or_a_py_file_is_read(command):
     f = run_command(f"Run: `{command} > run.log 2>&1`\n", "program.md")
     assert (f.value, f.status) == (command, "read"), f.why
+
+
+def test_a_bare_uv_run_is_unresolved_and_says_nothing_follows():
+    f = run_command("Run: `uv run > run.log 2>&1`\n", "program.md")
+    assert f.status == "unresolved" and f.value is None
+    assert "nothing follows `uv run`" in f.why, f.why
