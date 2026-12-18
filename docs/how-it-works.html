@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How c3-scaffold works</title>
+<style>
+:root {
+  --paper: #F1F3F6;
+  --surface: #FFFFFF;
+  --wash: #E5E9EF;
+  --ink: #16212E;
+  --muted: #566376;
+  --line: #CDD4DE;
+  --read: #0A7459;
+  --inferred: #2A56BD;
+  --default: #5F6B7A;
+  --unresolved: #B3245A;
+  --found: rgba(10, 116, 89, .17);
+  --serif: "Bitstream Charter", Charter, "Charis SIL", Georgia, serif;
+  --sans: "Fira Sans Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --mono: "Fira Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #10161D;
+    --surface: #18202A;
+    --wash: #212B37;
+    --ink: #E4E9F0;
+    --muted: #9AA7B7;
+    --line: #2D3846;
+    --read: #49CCA0;
+    --inferred: #8CACFF;
+    --default: #A5AFBC;
+    --unresolved: #FF82AB;
+    --found: rgba(73, 204, 160, .22);
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.0625rem/1.6 var(--serif);
+}
+.wrap { max-width: 74rem; margin: 0 auto; padding: 0 1.5rem; }
+p { margin: 0 0 1em; max-width: 38em; }
+a { color: var(--inferred); text-underline-offset: .15em; }
+code, pre, kbd { font-family: var(--mono); font-size: .8em; }
+code { overflow-wrap: anywhere; }
+p code, li code, h3 code, dd code { white-space: nowrap; }
+footer code, .todo pre code { white-space: normal; }
+:focus-visible { outline: 2px solid var(--inferred); outline-offset: 2px; }
+
+/* --- Top ------------------------------------------------------------------------------------------------------ */
+.top { padding-top: 4.5rem; padding-bottom: 3rem; }
+h1 {
+  font: 600 clamp(2.9rem, 7.5vw, 5rem)/.98 var(--sans);
+  letter-spacing: -.012em;
+  margin: 0 0 1.1rem;
+}
+.own-source {
+  font: .8125rem/1.55 var(--mono);
+  color: var(--muted);
+  margin: 0 0 2.2rem;
+  padding-left: .9rem;
+  border-left: 2px solid var(--read);
+  max-width: none;
+}
+.own-source b { font-weight: 400; color: var(--ink); }
+.lede { font-size: 1.28rem; line-height: 1.5; max-width: 34em; margin-bottom: 0; }
+
+/* --- Status marks --------------------------------------------------------------------------------------------- */
+.mk { width: .72em; height: .72em; flex: none; }
+.st { display: inline-flex; align-items: center; gap: .38em; font: 600 .84rem/1.2 var(--sans); white-space: nowrap; }
+.st-read, .ck-ok { color: var(--read); }
+.st-inferred { color: var(--inferred); }
+.st-default, .ck-skipped { color: var(--default); }
+.st-unresolved, .ck-failed { color: var(--unresolved); }
+
+/* --- The traced value ----------------------------------------------------------------------------------------- */
+.trace { display: grid; grid-template-columns: minmax(0, 1.25fr) auto minmax(0, 1fr); gap: 1.1rem; align-items: center; margin: 3.2rem 0 0; }
+.trace .arrow { width: 2.6rem; height: 1rem; color: var(--read); }
+.trace-note { margin: 1.1rem 0 0; color: var(--muted); font-size: .97rem; max-width: 46em; }
+@media (max-width: 52rem) {
+  .trace { grid-template-columns: minmax(0, 1fr); }
+  .trace .arrow { transform: rotate(90deg); justify-self: center; }
+}
+.pane { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; min-width: 0; }
+.pane > figcaption {
+  display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  font: .78rem/1.4 var(--mono); color: var(--muted);
+  padding: .5rem .85rem; border-bottom: 1px solid var(--line);
+}
+.pane > figcaption b { color: var(--ink); font-weight: 400; }
+.pane pre { margin: 0; padding: .8rem .85rem; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.src-lines { margin: 0; padding: .7rem 0; font: .8125rem/1.6 var(--mono); }
+.src-lines div { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr); padding: .12rem .85rem .12rem 0; }
+.src-lines .n { color: var(--muted); text-align: right; padding-right: .8rem; user-select: none; }
+.src-lines .gap { color: var(--muted); }
+.src-lines .t { overflow-wrap: anywhere; }
+mark { background: var(--found); color: inherit; padding: .08em .12em; border-radius: 2px; }
+.yaml .k { color: var(--muted); }
+
+.legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.4rem 2rem; margin: 3.2rem 0 0; padding: 0; }
+.legend div { margin: 0; }
+.legend dt { margin: 0 0 .3rem; }
+.legend dt .st { font-size: 1.05rem; }
+.legend dd { margin: 0; font-size: .95rem; line-height: 1.5; color: var(--muted); }
+@media (max-width: 52rem) { .legend { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 30rem) { .legend { grid-template-columns: minmax(0, 1fr); } }
+
+/* --- The bar that chooses the example ------------------------------------------------------------------------- */
+.bar { position: sticky; top: 0; z-index: 5; background: var(--paper); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.bar-in { display: flex; align-items: center; gap: .7rem 1.4rem; flex-wrap: wrap; padding-top: .6rem; padding-bottom: .6rem; }
+.bar-label { font: 600 .9rem/1.2 var(--sans); }
+.seg { display: inline-flex; border: 1px solid var(--ink); border-radius: 4px; overflow: hidden; margin: 0; padding: 0; min-width: 0; }
+.seg label { position: relative; cursor: pointer; }
+.seg input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.seg span { display: block; padding: .38rem .8rem; font: 600 .9rem/1.2 var(--sans); border-left: 1px solid var(--ink); }
+.seg label:first-child span { border-left: 0; }
+.seg small { font: 400 .76rem/1 var(--mono); opacity: .8; margin-left: .25rem; }
+.seg input:checked + span { background: var(--ink); color: var(--paper); }
+.seg input:focus-visible + span { outline: 2px solid var(--inferred); outline-offset: -4px; }
+.steps-nav { display: flex; gap: 1rem; margin: 0 0 0 auto; padding: 0; list-style: none; font: .86rem/1.2 var(--sans); }
+.steps-nav a { color: var(--muted); text-decoration: none; }
+.steps-nav a:hover { color: var(--ink); text-decoration: underline; }
+@media (max-width: 66rem) { .steps-nav { display: none; } }
+@media (max-width: 34rem) { .seg small { display: none; } .seg span { padding: .38rem .55rem; } }
+
+/* --- Steps ---------------------------------------------------------------------------------------------------- */
+.stage { display: grid; grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); gap: 1.6rem 2.8rem; padding: 3.6rem 0; border-bottom: 1px solid var(--line); scroll-margin-top: 3.2rem; }
+.stage-text { align-self: start; }
+.stage-art { min-width: 0; display: grid; gap: 1.1rem; align-content: start; }
+@media (min-width: 62rem) and (min-height: 50rem) { .stage-text { position: sticky; top: 4.6rem; } }
+@media (max-width: 62rem) { .stage { grid-template-columns: minmax(0, 1fr); padding: 2.8rem 0; } }
+.num { display: block; font: 600 3.4rem/1 var(--sans); color: var(--muted); margin-bottom: .35rem; }
+h2 { font: 600 1.85rem/1.12 var(--sans); margin: 0 0 .9rem; letter-spacing: -.005em; }
+h3 { font: 600 1.12rem/1.25 var(--sans); margin: 0 0 .4rem; }
+.stage-text p { font-size: 1rem; }
+.stage-text p:last-child { margin-bottom: 0; }
+.ran { font: .78rem/1.5 var(--mono); color: var(--muted); margin: 0; max-width: none; overflow-wrap: anywhere; }
+.ran b { font-weight: 400; color: var(--ink); }
+
+.rules { margin: 0; padding: 0; list-style: none; display: grid; gap: .55rem; }
+.rules li { padding: .55rem .8rem; border: 1px solid var(--line); border-radius: 4px; font-size: .95rem; line-height: 1.5; color: var(--muted); }
+.rules li b { font: 600 .95rem/1.3 var(--sans); color: var(--ink); display: block; }
+.rules li.on { border-color: var(--ink); color: var(--ink); background: var(--surface); }
+
+.files { margin: 0; padding: .55rem 0; list-style: none; font: .8125rem/1.5 var(--mono); }
+.files li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 1rem; padding: .2rem .85rem; }
+.files .why { font: .88rem/1.45 var(--serif); color: var(--muted); }
+.files li.hit .p { background: var(--found); justify-self: start; padding: 0 .25em; border-radius: 2px; }
+.files li.hit .why { color: var(--ink); }
+.files .sub { padding-left: 1.4rem; }
+.files .who { font: 600 .78rem/1.2 var(--sans); color: var(--muted); }
+@media (max-width: 34rem) { .files li { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+th { font: 600 .8rem/1.3 var(--sans); color: var(--muted); text-align: left; padding: .5rem .85rem; white-space: nowrap; }
+td { padding: .5rem .85rem; border-top: 1px solid var(--line); vertical-align: top; }
+td.m, td .m { font: .8125rem/1.5 var(--mono); overflow-wrap: break-word; }
+td .why { display: block; font-size: .88rem; line-height: 1.45; color: var(--muted); margin-top: .15rem; }
+table.fields { min-width: 38rem; }
+table.fields td:nth-child(1) { white-space: nowrap; }
+table.fields td:nth-child(2) { min-width: 10.5rem; max-width: 15rem; }
+table.fields td:nth-child(4) { min-width: 15rem; }
+tr.is-unresolved td { background: color-mix(in srgb, var(--unresolved) 7%, transparent); }
+
+details { border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
+summary { cursor: pointer; padding: .5rem .85rem; font: 600 .92rem/1.3 var(--sans); }
+details[open] > summary { border-bottom: 1px solid var(--line); }
+
+table.blocks { min-width: 40rem; }
+table.blocks td:first-child { width: 37%; }
+table.blocks .what { display: block; font: .88rem/1.45 var(--serif); color: var(--muted); margin-top: .1rem; }
+table.blocks th.on, table.blocks td.on { background: var(--wash); }
+table.blocks th.on { color: var(--ink); }
+table.blocks th span { display: block; font-weight: 400; }
+table.blocks td .st { margin-left: .45rem; font-size: .76rem; }
+.blocks-note { font-size: .93rem; color: var(--muted); margin: 0; max-width: none; }
+.blocks-diff p { font-size: .93rem; color: var(--muted); margin: 0 0 .5rem; max-width: none; }
+.blocks-diff ul { margin: 0; padding: 0; list-style: none; display: grid; gap: .45rem; }
+.blocks-diff li { display: grid; grid-template-columns: 8.5rem 5.2rem minmax(0, 1fr); gap: .8rem; align-items: baseline; font-size: .9rem; line-height: 1.45; }
+.blocks-diff .m { font: .8125rem/1.5 var(--mono); }
+.blocks-diff .why { color: var(--muted); }
+@media (max-width: 40rem) { .blocks-diff li { grid-template-columns: minmax(0, 1fr) auto; } .blocks-diff .why { grid-column: 1 / -1; } }
+
+/* --- The block editor ----------------------------------------------------------------------------------------- */
+.editor { padding: .9rem .85rem 1rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: .8rem 1rem; }
+.editor label, .editor legend { font: .78rem/1.3 var(--mono); color: var(--muted); }
+.editor .ctl { display: grid; gap: .25rem; min-width: 0; }
+.editor select, .editor input[type=number] {
+  font: .84rem/1.2 var(--mono); color: var(--ink); background: var(--paper);
+  border: 1px solid var(--line); border-radius: 3px; padding: .36rem .45rem; width: 100%;
+}
+.editor fieldset { border: 0; margin: 0; padding: 0; min-width: 0; grid-column: 1 / -1; }
+.editor legend { padding: 0; margin-bottom: .3rem; }
+.checks { display: flex; flex-wrap: wrap; gap: .3rem 1rem; }
+.checks label { display: inline-flex; align-items: center; gap: .35rem; color: var(--ink); font-size: .84rem; cursor: pointer; }
+.editor .ctl.changed label, .editor fieldset.changed legend { color: var(--inferred); }
+.editor .ctl.changed select, .editor .ctl.changed input { border-color: var(--inferred); }
+.editor-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 0 .85rem .9rem; }
+.editor-foot p { margin: 0; font-size: .9rem; color: var(--muted); }
+button {
+  font: 600 .88rem/1.2 var(--sans); color: var(--ink); background: transparent;
+  border: 1px solid var(--ink); border-radius: 4px; padding: .4rem .75rem; cursor: pointer;
+}
+button:hover { background: var(--wash); }
+.result { border-top: 1px solid var(--line); padding: .85rem; }
+.result h3 { margin-bottom: .6rem; }
+.result.refused h3 { color: var(--unresolved); }
+.result ul { margin: 0; padding: 0; list-style: none; display: grid; gap: .4rem; }
+.result.refused li { font-size: .95rem; padding-left: 1rem; border-left: 2px solid var(--unresolved); }
+.docs li { display: grid; grid-template-columns: 5.4rem minmax(8rem, 13rem) minmax(0, 1fr); gap: .8rem; align-items: baseline; }
+.docs .kind { font: 600 .86rem/1.3 var(--sans); }
+.docs .name { font: .8125rem/1.5 var(--mono); overflow-wrap: anywhere; }
+.docs .because { font-size: .9rem; line-height: 1.45; color: var(--muted); }
+.docs .states { grid-column: 2 / -1; font-size: .88rem; line-height: 1.5; color: var(--muted); }
+.docs .states code { color: var(--ink); }
+@media (max-width: 40rem) { .docs li { grid-template-columns: 5.4rem minmax(0, 1fr); } .docs .because, .docs .states { grid-column: 1 / -1; } }
+
+/* --- Scoring -------------------------------------------------------------------------------------------------- */
+.flow { margin: 0; padding: 0; list-style: none; counter-reset: flow; }
+.flow li { position: relative; padding: 0 0 1.25rem 2.6rem; counter-increment: flow; }
+.flow li::before {
+  content: counter(flow); position: absolute; left: 0; top: .05rem; width: 1.6rem; height: 1.6rem;
+  border: 1px solid var(--ink); border-radius: 50%; background: var(--paper);
+  font: 600 .85rem/1.55rem var(--sans); text-align: center;
+}
+.flow li::after { content: ""; position: absolute; left: .8rem; top: 1.75rem; bottom: .05rem; border-left: 1px solid var(--line); }
+.flow li:last-child { padding-bottom: 0; }
+.flow li:last-child::after { display: none; }
+.flow p { margin: 0; font-size: .98rem; max-width: 40em; }
+
+/* --- Check ---------------------------------------------------------------------------------------------------- */
+.check { margin: 0; padding: .6rem 0; list-style: none; }
+.check li { display: grid; grid-template-columns: 9.4rem 4.6rem minmax(0, 1fr); gap: .6rem; padding: .28rem .85rem; font: .8125rem/1.5 var(--mono); }
+.check .state { font-weight: 700; }
+.check .detail { overflow-wrap: anywhere; }
+.verdict { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; border-top: 1px solid var(--line); padding: .65rem .85rem; font: .8125rem/1.5 var(--mono); }
+.verdict b { font: 600 1.05rem/1.3 var(--sans); }
+@media (max-width: 40rem) { .check li { grid-template-columns: minmax(0, 1fr) auto; } .check .detail { grid-column: 1 / -1; } }
+
+/* --- After the steps ------------------------------------------------------------------------------------------ */
+.after { padding: 3.6rem 0; border-bottom: 1px solid var(--line); }
+.after:last-of-type { border-bottom: 0; }
+.after > h2 { max-width: 22em; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.6rem 3.2rem; }
+@media (max-width: 62rem) { .two { grid-template-columns: minmax(0, 1fr); } }
+.todo { margin: 0; padding-left: 1.3rem; }
+.todo li { margin-bottom: .7rem; max-width: 38em; }
+.todo pre { margin: .35rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
+.plain { margin: 0; padding-left: 1.2rem; }
+.plain li { margin-bottom: .6rem; max-width: 40em; font-size: 1rem; }
+table.cmds td:first-child { white-space: nowrap; }
+table.cmds { min-width: 24rem; }
+footer { padding: 2.2rem 1.5rem 4rem; color: var(--muted); font-size: .92rem; }
+footer p { max-width: 50em; }
+.nojs { border: 1px solid var(--unresolved); padding: .6rem .85rem; border-radius: 4px; }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="m-read" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="currentColor"/></symbol>
+  <symbol id="m-inferred" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 1.8a4.2 4.2 0 0 0 0 8.4z" fill="currentColor"/></symbol>
+  <symbol id="m-default" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="m-unresolved" viewBox="0 0 12 12"><path d="M6 1.1 10.9 6 6 10.9 1.1 6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+</svg>
+
+<header class="top wrap">
+  <h1>How c3-scaffold works</h1>
+  <p class="own-source">status: <b>read</b><br>source: <b>src/c3_scaffold at commit 2047238</b>, and runs of the tool on 2026-12-18</p>
+  <p class="lede">c3-scaffold reads an autoresearch repo (OpenEvolve, Karpathy-style or CORAL) and writes a c3 swarm
+  folder for it. It uses rules only and calls no LLM. Every value it writes says where it came from, and a value that
+  the rules cannot settle is marked unresolved with the reason, because a wrong metric or direction would make a paid
+  run optimise the wrong thing.</p>
+
+  <div class="trace">
+    <figure class="pane">
+      <figcaption><b>program.md</b><span>karpathy/autoresearch</span></figcaption>
+      <div class="src-lines">
+        <div><span class="n">33</span><span class="t">**The goal is simple: get the <mark>lowest val_bpb</mark>.** Since the time budget is fixed, …</span></div>
+        <div><span class="n gap">⋮</span><span class="t"></span></div>
+        <div><span class="n">61</span><span class="t">grep "^<mark>val_bpb</mark>:" run.log</span></div>
+      </div>
+    </figure>
+    <svg class="arrow" viewBox="0 0 42 16" aria-hidden="true"><path d="M0 8h38M32 2l7 6-7 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+    <figure class="pane">
+      <figcaption><b>experiment.yaml</b><span>written by c3-scaffold</span></figcaption>
+<pre class="yaml"><span class="k">metric:</span>
+<span class="k">  value:</span> val_bpb
+<span class="k">  status:</span> <span class="st st-read"><svg class="mk" aria-hidden="true"><use href="#m-read"/></svg>read</span>
+<span class="k">  source:</span> program.md:33
+<span class="k">direction:</span>
+<span class="k">  value:</span> lower
+<span class="k">  status:</span> <span class="st st-read"><svg class="mk" aria-hidden="true"><use href="#m-read"/></svg>read</span>
+<span class="k">  source:</span> program.md:33</pre>
+    </figure>
+  </div>
+  <p class="trace-note">The Karpathy reader accepts a metric only when two things in <code>program.md</code> agree: a
+  label that the text greps for, and a goal word bound to that label in a sentence. Here the reason it records is:
+  the grep label val_bpb is the only one bound to a goal word: "The goal is simple: get the lowest val_bpb." When
+  the sentence also holds a negation, a contrast, a question or a second grep label, or when two labels are bound to
+  goal words, both fields stay unresolved.</p>
+
+  <dl class="legend">
+    <div><dt><span class="st st-read"><svg class="mk" aria-hidden="true"><use href="#m-read"/></svg>read</span></dt>
+      <dd>The repo states the value. The field gives the file and line.</dd></div>
+    <div><dt><span class="st st-inferred"><svg class="mk" aria-hidden="true"><use href="#m-inferred"/></svg>inferred</span></dt>
+      <dd>The repo implies the value. The field gives the evidence.</dd></div>
+    <div><dt><span class="st st-default"><svg class="mk" aria-hidden="true"><use href="#m-default"/></svg>default</span></dt>
+      <dd>The repo does not say, so the framework's own default or ours applies.</dd></div>
+    <div><dt><span class="st st-unresolved"><svg class="mk" aria-hidden="true"><use href="#m-unresolved"/></svg>unresolved</span></dt>
+      <dd>The rules cannot settle the value. The folder is not ready until you settle it.</dd></div>
+  </dl>
+</header>
+
+<nav class="bar" aria-label="Example repo and steps">
+  <div class="bar-in wrap">
+    <span class="bar-label" id="ex-label">Example repo</span>
+    <div class="seg" role="radiogroup" aria-labelledby="ex-label">
+      <label><input type="radio" name="ex" value="openevolve" checked><span>OpenEvolve<small>circle_packing</small></span></label>
+      <label><input type="radio" name="ex" value="karpathy"><span>Karpathy-style<small>autoresearch</small></span></label>
+      <label><input type="radio" name="ex" value="coral"><span>CORAL<small>circle_packing</small></span></label>
+    </div>
+    <ol class="steps-nav">
+      <li><a href="#find">1 Find</a></li>
+      <li><a href="#read">2 Read</a></li>
+      <li><a href="#blocks">3 Blocks</a></li>
+      <li><a href="#compile">4 Compile</a></li>
+      <li><a href="#folder">5 Folder</a></li>
+      <li><a href="#score">6 Score</a></li>
+      <li><a href="#check">7 Check</a></li>
+    </ol>
+  </div>
+</nav>
+
+<main class="wrap">
+  <noscript><p class="nojs">The example panes below are filled in by a script, so they stay empty with scripts turned off.</p></noscript>
+
+  <section class="stage" id="find">
+    <div class="stage-text">
+      <span class="num" aria-hidden="true">1</span>
+      <h2>Find the task</h2>
+      <p>c3-scaffold walks the repo and recognises a task by the files in a folder. It never imports or runs a file
+      of the repo: it parses Python with <code>ast</code>, loads YAML with <code>yaml.safe_load</code>, and reads
+      everything else as text.</p>
+      <p>A repo can hold several tasks, so <code>--task</code> chooses one, and <code>--config</code> chooses among
+      several configs. A repo with no recognised task gives "not recognised" and exit code 2.</p>
+    </div>
+    <div class="stage-art">
+      <ul class="rules" id="rules">
+        <li data-fw="openevolve"><b>OpenEvolve</b>An <code>evaluator.py</code> whose top-level <code>evaluate</code>
+          takes at most one required argument, with either a YAML config that states <code>max_iterations</code> or a
+          Python file in the folder that imports <code>openevolve</code>.</li>
+        <li data-fw="karpathy"><b>Karpathy-style</b>A file whose name ends in <code>program.md</code> and that holds
+          at least two of <code>results.tsv</code>, <code>grep</code>, <code>git reset</code> and
+          <code>LOOP FOREVER</code>.</li>
+        <li data-fw="coral"><b>CORAL</b>A <code>task.yaml</code> with a <code>task</code> section and a
+          <code>grader</code> section that has an <code>entrypoint</code>.</li>
+      </ul>
+      <figure class="pane">
+        <figcaption><b id="find-title"></b><span id="find-origin"></span></figcaption>
+        <ul class="files" id="find-files"></ul>
+      </figure>
+      <p class="ran" id="find-ran"></p>
+    </div>
+  </section>
+
+  <section class="stage" id="read">
+    <div class="stage-text">
+      <span class="num" aria-hidden="true">2</span>
+      <h2>Read each field, with its source</h2>
+      <p>Each framework has its own reader. All three write the same three sections (problem, loop and settings),
+      and a field holds the value, its status, the file and line it came from, and the reason. Some problem fields
+      exist for one framework only, for example the run command of a Karpathy-style task.</p>
+      <p id="read-reader"></p>
+      <p>The rules never guess. When the text allows two readings or does not state a value plainly, the field is
+      unresolved and its reason says what to settle.</p>
+      <p>A value of the repo that c3 has no place for is listed as dropped, with the reason, so that nothing
+      disappears without a record.</p>
+    </div>
+    <div class="stage-art">
+      <figure class="pane">
+        <figcaption><b>experiment.yaml</b><span>the problem section</span></figcaption>
+        <div class="scroll"><table class="fields" id="fields-problem"></table></div>
+      </figure>
+      <details>
+        <summary id="settings-summary"></summary>
+        <div class="scroll"><table class="fields" id="fields-settings"></table></div>
+      </details>
+      <details>
+        <summary id="dropped-summary"></summary>
+        <div class="scroll"><table class="fields" id="fields-dropped"></table></div>
+      </details>
+    </div>
+  </section>
+
+  <section class="stage" id="blocks">
+    <div class="stage-text">
+      <span class="num" aria-hidden="true">3</span>
+      <h2>Describe the loop as blocks</h2>
+      <p>The search loops of the three frameworks differ in a small number of choices: how many agents and groups
+      there are, where an attempt starts from, what is kept, what the agents see, what happens after a score, how
+      groups exchange work, and when to stop.</p>
+      <p>We therefore describe each framework as a row of values for the same eleven blocks. The three rows hold
+      the values of c3's own example for each framework. The reader starts from the framework's row and replaces a
+      value where the repo, or the framework's own default, gives another one, for example the number of
+      islands.</p>
+    </div>
+    <div class="stage-art">
+      <figure class="pane">
+        <figcaption><b>The three rows</b><span>blocks.py</span></figcaption>
+        <div class="scroll"><table class="blocks" id="blocks-table"></table></div>
+      </figure>
+      <div class="blocks-diff" id="blocks-note"></div>
+    </div>
+  </section>
+
+  <section class="stage" id="compile">
+    <div class="stage-text">
+      <span class="num" aria-hidden="true">4</span>
+      <h2>Compile the blocks to c3's YAML</h2>
+      <p>One compiler turns a row into c3's documents. Block values, never framework names, choose each piece, so a
+      loop that no framework ships is written by changing a block. With the three rows, the output equals c3's own
+      <code>autoresearch</code>, <code>openevolve</code> and <code>coral</code> examples once params are resolved,
+      and a test checks this against a copy of <code>c3 swarm example</code>.</p>
+      <p>Some values only work together, so <code>compile</code> refuses a conflicting set and prints one sentence
+      for each broken rule.</p>
+      <p>Change a block on the right to see which documents the compiler writes, or which rule refuses the change.
+      The editor runs a copy of the two rule functions. We compared the copy with the Python code over every
+      combination of block values, and it gave the same result for all of them.</p>
+    </div>
+    <div class="stage-art">
+      <figure class="pane">
+        <figcaption><b>loop</b><span id="editor-origin"></span></figcaption>
+        <form class="editor" id="editor" autocomplete="off"></form>
+        <div class="editor-foot">
+          <p id="editor-changed"></p>
+          <button type="button" id="editor-reset">Reset to this repo's values</button>
+        </div>
+        <div class="result" id="editor-result" aria-live="polite"></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="stage" id="folder">
+    <div class="stage-text">
+      <span class="num" aria-hidden="true">5</span>
+      <h2>Write the swarm folder</h2>
+      <p>The folder holds files for four readers: you, c3, the evaluator and the agents.
+      <code>experiment.yaml</code> is the only file to edit, because <code>c3-scaffold compile</code> writes the
+      others again from it.</p>
+      <p>The image is named by the SHA-256 of the files under <code>image/</code>, so a changed dependency gives a
+      new tag.</p>
+      <p><code>REPORT.md</code> starts with one line that says whether every field is settled. It never calls the
+      folder ready, because only <code>check</code> decides that.</p>
+    </div>
+    <div class="stage-art">
+      <figure class="pane">
+        <figcaption><b id="folder-title"></b><span>read by</span></figcaption>
+        <ul class="files" id="folder-files"></ul>
+      </figure>
+      <figure class="pane">
+        <figcaption><b>REPORT.md</b><span>first line</span></figcaption>
+        <pre id="report-line"></pre>
+      </figure>
+      <p class="ran" id="folder-ran"></p>
+    </div>
+  </section>
+
+  <section class="stage" id="score">
+    <div class="stage-text">
+      <span class="num" aria-hidden="true">6</span>
+      <h2>Score a submission</h2>
+      <p>The swarm scores a version by calling the Function in <code>evaluator.yaml</code>. That Function is an
+      adapter that runs the repo's own evaluator, so the score means what it meant in the original framework.</p>
+      <p>The adapter uses the standard library only. It writes under the temporary folder, because the root file
+      system of a c3 job can be read-only.</p>
+    </div>
+    <div class="stage-art">
+      <ol class="flow">
+        <li><h3>c3 calls <code>evaluate(version)</code></h3>
+          <p><code>evaluator.yaml</code> names <code>judge/entry.py:evaluate</code> as the entrypoint, and
+          <code>version</code> is the folder of submitted files.</p></li>
+        <li><h3>Put the editable paths over a clean copy</h3>
+          <p>The adapter copies <code>judge/original/</code> to a fresh folder and then copies only the editable
+          paths of the submission over it (<span id="judge-editable"></span>). It ignores every other submitted
+          file, so a submission cannot replace the evaluator, and it rejects a submission whose editable path is
+          missing or is a symbolic link.</p></li>
+        <li><h3>Run the repo's own evaluation</h3>
+          <p id="judge-run"></p></li>
+        <li><h3>Take the result</h3>
+          <p id="judge-result"></p></li>
+        <li><h3>Return c3's objectives</h3>
+          <p id="judge-objective"></p></li>
+      </ol>
+      <figure class="pane">
+        <figcaption><b>judge/config.json</b><span>what the adapter reads</span></figcaption>
+        <pre id="judge-config"></pre>
+      </figure>
+    </div>
+  </section>
+
+  <section class="stage" id="check">
+    <div class="stage-text">
+      <span class="num" aria-hidden="true">7</span>
+      <h2>Check the folder before a run</h2>
+      <p><code>check</code> runs five steps in order and stops at the first that fails. It confirms that no field is
+      unresolved and that every generated file is what <code>experiment.yaml</code> gives, runs c3's dry run, looks
+      up the hardware, looks for the image, and compares scores.</p>
+      <p>For the score, it runs the repo's own evaluator twice and the generated evaluator once on the starter. The
+      three runs must agree to a relative tolerance of 1e-6. Each run is a <code>docker run</code> with no network
+      and a read-only file system, and this is the only place where code from the repo runs.</p>
+      <p>The verdict is "not ready" or "ready". A ready verdict can carry "image not pushed" (with
+      <code>--local</code>), "score noisy, please compare" (the repo's two runs differ) or "score not compared" (the
+      task needs a GPU and this machine has none).</p>
+    </div>
+    <div class="stage-art">
+      <figure class="pane">
+        <figcaption><b id="check-command"></b><span>2026-12-18</span></figcaption>
+        <ul class="check" id="check-steps"></ul>
+        <div class="verdict"><span>verdict: <b id="check-verdict"></b></span><span id="check-exit"></span></div>
+      </figure>
+      <p class="blocks-note" id="check-note"></p>
+    </div>
+  </section>
+
+  <section class="after" id="next">
+    <h2>What stays with you</h2>
+    <div class="two">
+      <div>
+        <p>c3-scaffold never starts a run, pushes an image or stores a key. It calls <code>c3 swarm start</code> only
+        with <code>--dry-run</code>, and <code>REPORT.md</code> prints the other commands for you to run:</p>
+        <ol class="todo">
+          <li>Settle each unresolved field in <code>experiment.yaml</code> (set its status to read), or change any
+            other value, then write the files again:<pre>c3-scaffold compile &lt;folder&gt;</pre></li>
+          <li>Build and push the image:<pre>docker build -t &lt;image&gt; &lt;folder&gt;/image
+docker push &lt;image&gt;</pre></li>
+          <li>Check the folder:<pre>c3-scaffold check &lt;folder&gt;</pre></li>
+          <li>Store the OpenRouter key once:<pre>c3 secret set OPENROUTER_API_KEY</pre></li>
+          <li>Start the run, only after a verdict that begins with "ready":<pre>c3 swarm start swarm.yaml</pre></li>
+        </ol>
+      </div>
+      <div class="scroll">
+        <table class="cmds">
+          <thead><tr><th scope="col">Command</th><th scope="col">Exit codes</th></tr></thead>
+          <tbody>
+            <tr><td class="m">c3-scaffold &lt;repo&gt;</td><td>0 every field is settled, 3 written but not ready, 2 nothing written</td></tr>
+            <tr><td class="m">c3-scaffold compile &lt;folder&gt;</td><td>0, 3 or 2, as above</td></tr>
+            <tr><td class="m">c3-scaffold check &lt;folder&gt;</td><td>0 for every ready verdict, 1 not ready, 2 not a swarm folder</td></tr>
+            <tr><td class="m">c3-scaffold coverage &lt;list&gt;</td><td>0 table printed, 2 the list cannot be read</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="after" id="reach">
+    <h2>How far the rules get, and where they stop</h2>
+    <div class="two">
+      <div>
+        <h3>Measured on real repos</h3>
+        <p><code>c3-scaffold coverage</code> reads every repo of a list and counts each field by status. These
+        numbers are from <code>coverage/records.json</code>, printed again on 2026-12-18 with
+        <code>coverage --from-records</code>.</p>
+        <ul class="plain">
+          <li><b>Karpathy-style, 38 third-party tasks.</b> The metric and its direction are read in 21 and unresolved
+            in 17. Of the 17, 13 have no goal sentence bound to a label and 4 have no grep label. The editable file
+            is read in 31 and the run command in 26. <code>coverage/hand-check.md</code> compares the 21 metrics
+            with a person's reading and records none wrong.</li>
+          <li><b>OpenEvolve's own 45 examples.</b> The evaluator and the timeout are read in all 45, and the metric
+            in 44.</li>
+          <li><b>CORAL's own 392 tasks.</b> The grader, the direction and the timeout are read in all of them. The
+            dependencies are unresolved in 371, because the rules do not read setup lines such as
+            <code>uv sync</code>.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Known gaps</h3>
+        <ul class="plain">
+          <li>A Karpathy-style score is printed by the code the agent edits, so an agent could print a false one. The
+            original framework works the same way.</li>
+          <li>On c3, submitted code runs as the same user as the evaluator and its network is not cut off, so
+            private files are not fully hidden.</li>
+          <li><code>compile</code> does not yet refuse an editable path that is the evaluator itself. A user who
+            names <code>evaluator.py</code> in <code>problem.editable</code> gets a folder in which a submission can
+            replace the evaluator, and <code>check</code> still says ready. This is open as todo
+            <code>46f7a6</code>.</li>
+          <li>OpenEvolve scores a program through <code>evaluate_stage1</code> and later stages when the evaluator
+            defines them. The adapter calls <code>evaluate()</code> only, and the report names this when it
+            applies.</li>
+          <li>c3's dry run checks names and structure only, and nothing checks that the model name exists.</li>
+          <li>No real c3 run has been started from a generated folder, and no score comparison has run for a task
+            that needs a GPU.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>Each example on this page is the output of the tool on the copy of the repo that the tests keep under
+  <code>tests/fixtures/repos/</code>. The three <code>check</code> results are from runs on 2026-12-18 on this
+  machine. The design, with the reason for each choice, is in
+  <code>docs/ai/specs/2026-12-17-c3-scaffold-design.md</code>.</p>
+</footer>
+
+<script type="application/json" id="page-data">{"examples": {"openevolve": {"key": "openevolve", "tab": "OpenEvolve", "task": "circle_packing", "origin": "algorithmicsuperintelligence/openevolve at commit 3bbae63", "fixture": "tests/fixtures/repos/openevolve", "taskdir": "examples/circle_packing", "command": "uv run c3-scaffold tests/fixtures/repos/openevolve --task examples/circle_packing --config config_phase_1.yaml --image-repo c3-scaffold-test -o <folder>", "exit": 0, "check_command": "uv run c3-scaffold check --local <folder>", "reader": "The OpenEvolve reader reads evaluator.py (parsed with ast, never imported), the initial_program.* starter and one YAML config.", "repo_files": [{"path": "best_program.py", "why": ""}, {"path": "config_phase_1.yaml", "why": "states max_iterations"}, {"path": "config_phase_1_anthropic.yaml", "why": ""}, {"path": "config_phase_2.yaml", "why": ""}, {"path": "config_phase_2_anthropic.yaml", "why": ""}, {"path": "evaluator.py", "why": "has a top-level evaluate(program_path)"}, {"path": "initial_program.py", "why": ""}, {"path": "requirements.txt", "why": ""}], "name": "circle-packing", "problem": [{"name": "editable", "value": "initial_program.py", "status": "inferred", "source": "examples/circle_packing/initial_program.py:1", "why": "the one file named initial_program.* in the task folder; OpenEvolve takes the starter as a command-line argument, so the name is a convention"}, {"name": "submit", "value": "initial_program.py", "status": "inferred", "source": "examples/circle_packing/initial_program.py:1", "why": "the one editable path"}, {"name": "evaluator", "value": "evaluator.py", "status": "read", "source": "examples/circle_packing/evaluator.py:204", "why": "evaluate(program_path) in evaluator.py"}, {"name": "metric", "value": "combined_score", "status": "read", "source": "examples/circle_packing/evaluator.py:241", "why": "OpenEvolve ranks programs by combined_score, which the evaluator returns"}, {"name": "direction", "value": "higher", "status": "default", "source": "", "why": "OpenEvolve always maximises its metric"}, {"name": "timeout_seconds", "value": "60", "status": "read", "source": "examples/circle_packing/config_phase_1.yaml:48", "why": ""}, {"name": "instructions", "value": "You are an expert mathematician specializing in circle pac …", "status": "read", "source": "examples/circle_packing/config_phase_1.yaml:23", "why": ""}, {"name": "dependencies", "value": "matplotlib, scipy", "status": "read", "source": "examples/circle_packing/requirements.txt:1", "why": ""}, {"name": "private", "value": ".", "status": "default", "source": "", "why": "OpenEvolve shows the model only the program, so the evaluator's folder (the task folder, apart from the editable files) is not given to agents"}, {"name": "image", "value": "c3-scaffold-test/circle-packing:391619d17b46", "status": "inferred", "source": "", "why": "built from image/ and named by the SHA-256 of its files, under --image-repo c3-scaffold-test"}], "settings": [{"name": "model", "value": "google/gemini-2.0-flash-001", "status": "read", "source": "examples/circle_packing/config_phase_1.yaml:8", "why": "the heaviest model, weight 0.8"}, {"name": "usd", "value": "5", "status": "default", "source": "", "why": "our default"}, {"name": "minutes", "value": "30", "status": "default", "source": "", "why": "our default"}, {"name": "turn_minutes", "value": "5", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "reflect_minutes", "value": "3", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "exploit", "value": "0.7", "status": "read", "source": "examples/circle_packing/config_phase_1.yaml:44", "why": ""}, {"name": "inspirations", "value": "2", "status": "default", "source": "", "why": "prompt.num_diverse_programs is not in the config, so OpenEvolve's default 2 applies"}, {"name": "bins", "value": "10", "status": "default", "source": "", "why": "database.feature_bins is not in the config, so OpenEvolve's default 10 applies"}, {"name": "every", "value": "200", "status": "default", "source": "examples/circle_packing/config_phase_1.yaml:42", "why": "migration_interval 50 (default) times num_islands 4 (read): OpenEvolve migrates when an island has advanced that many generations, while c3 counts the scores of all islands"}, {"name": "window", "value": "20", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "movers", "value": "2", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "pivot_after", "value": "3", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "tidy_every", "value": "10", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "working_prompt", "value": "Read TASK.md first. Improve the program in your workspace …", "status": "default", "source": "", "why": "our fixed text"}, {"name": "reflecting_prompt", "value": "Your change scored {event.value.objectives} (your best: {b …", "status": "default", "source": "", "why": "our fixed text"}], "loop": {"agents": {"value": 4, "status": "read", "source": "examples/circle_packing/config_phase_1.yaml:51", "why": "evaluator.parallel_evaluations"}, "groups": {"value": 4, "status": "read", "source": "examples/circle_packing/config_phase_1.yaml:42", "why": ""}, "conversation": {"value": "fresh", "status": "default", "source": "", "why": "OpenEvolve's loop"}, "start_from": {"value": "archive_sample", "status": "default", "source": "", "why": "OpenEvolve's loop"}, "keep": {"value": "best_per_niche", "status": "default", "source": "", "why": "OpenEvolve's loop"}, "kept_per": {"value": "group", "status": "default", "source": "", "why": "OpenEvolve's loop"}, "sees": {"value": ["parent", "inspirations"], "status": "default", "source": "", "why": "OpenEvolve's loop"}, "after_score": {"value": [], "status": "default", "source": "", "why": "OpenEvolve's loop"}, "exchange": {"value": "copy_best_to_next", "status": "default", "source": "", "why": "OpenEvolve's loop"}, "stop_after": {"value": 100, "status": "read", "source": "examples/circle_packing/config_phase_1.yaml:2", "why": ""}, "score_when": {"value": "submit", "status": "default", "source": "", "why": "OpenEvolve's loop"}}, "dropped": [{"name": "llm.secondary_model", "value": "anthropic/claude-3.7-sonnet", "why": "c3 runs one model per agent set; we use the heaviest, google/gemini-2.0-flash-001"}, {"name": "evaluator.cascade_evaluation", "value": "true", "why": "the evaluator defines evaluate_stage1, so OpenEvolve scores a program through its stages (openevolve/evaluator.py); our adapter and check call evaluate() only"}, {"name": "checkpoint_interval", "value": "10", "why": "no c3 equivalent"}, {"name": "log_level", "value": "INFO", "why": "no c3 equivalent"}, {"name": "llm.temperature", "value": "0.7", "why": "no c3 equivalent"}, {"name": "llm.top_p", "value": "0.95", "why": "no c3 equivalent"}, {"name": "llm.max_tokens", "value": "8192", "why": "no c3 equivalent"}, {"name": "llm.timeout", "value": "600", "why": "no c3 equivalent"}, {"name": "prompt.num_top_programs", "value": "3", "why": "no c3 equivalent"}, {"name": "prompt.use_template_stochasticity", "value": "true", "why": "no c3 equivalent"}, {"name": "database.population_size", "value": "60", "why": "no c3 equivalent"}, {"name": "database.archive_size", "value": "25", "why": "no c3 equivalent"}, {"name": "database.elite_selection_ratio", "value": "0.3", "why": "no c3 equivalent"}, {"name": "evaluator.cascade_thresholds", "value": "0.5, 0.75", "why": "no c3 equivalent"}, {"name": "evaluator.use_llm_feedback", "value": "false", "why": "no c3 equivalent"}, {"name": "diff_based_evolution", "value": "false", "why": "no c3 equivalent"}, {"name": "allow_full_rewrites", "value": "true", "why": "no c3 equivalent"}], "docs": [["Role", "mutator"], ["AgentSet", "mutator"], ["Store", "archive"], ["Store", "scores"], ["Ref", "starter"], ["Function", "map-elites"], ["Function", "ring-migrants"], ["Rule", "copy-best-to-next-island"], ["Swarm", "circle-packing"]], "tree": [{"name": "experiment.yaml", "for": "you", "note": "every value with its status and source; the only file to edit", "children": []}, {"name": "REPORT.md", "for": "you", "note": "what was read, inferred, defaulted and dropped, then the next commands", "children": []}, {"name": "swarm.yaml", "for": "c3", "note": "the Role, AgentSet, Stores, Refs, Functions, Rules and the Swarm", "children": []}, {"name": "evaluator.yaml", "for": "c3", "note": "the Function that c3 calls to score a submission", "children": []}, {"name": "image/", "for": "c3", "note": "the evaluator's image, built from the dependencies that were read", "children": [{"path": "Dockerfile", "note": "installs the dependencies"}]}, {"name": "judge/", "for": "the evaluator", "note": "the adapter and the task's own files, unchanged", "children": [{"path": "common.py", "note": "overlay, child process, timeout and result helpers"}, {"path": "config.json", "note": "metric, direction, editable paths, timeout and what to run"}, {"path": "entry.py", "note": "the adapter for this framework; c3 calls evaluate(version)"}, {"path": "original/best_program.py", "note": ""}, {"path": "original/config_phase_1.yaml", "note": ""}, {"path": "original/config_phase_1_anthropic.yaml", "note": ""}, {"path": "original/config_phase_2.yaml", "note": ""}, {"path": "original/config_phase_2_anthropic.yaml", "note": ""}, {"path": "original/evaluator.py", "note": ""}, {"path": "original/initial_program.py", "note": ""}, {"path": "original/requirements.txt", "note": ""}]}, {"name": "starter/", "for": "the agents", "note": "what an agent starts from: the editable files and TASK.md", "children": [{"path": "TASK.md", "note": "how work is scored, then the repo's own instructions"}, {"path": "initial_program.py", "note": ""}]}], "report_first_line": "Every field is settled, but the folder is not checked yet: run `c3-scaffold check <folder>` to decide whether it is ready.", "judge": {"config": "{\n  \"metric\": \"combined_score\",\n  \"direction\": \"higher\",\n  \"editable\": [\n    \"initial_program.py\"\n  ],\n  \"timeout_seconds\": 60,\n  \"evaluator\": \"evaluator.py\",\n  \"program\": \"initial_program.py\"\n}", "objective": "combined_score", "run": "imports the task's evaluator.py and calls its evaluate(program_path), as OpenEvolve does", "score": "the value of combined_score in the metrics that evaluate() returns", "channel": true, "lower": false, "metric": "combined_score"}, "check": {"steps": [{"name": "unresolved fields", "state": "ok", "detail": "every field is settled and the generated files are current"}, {"name": "c3 dry run", "state": "ok", "detail": "accepted"}, {"name": "hardware", "state": "skipped", "detail": "no hardware is set, so c3 runs the evaluator on its default machine"}, {"name": "image", "state": "ok", "detail": "c3-scaffold-test/circle-packing:391619d17b46 is on this machine; it still has to be pushed"}, {"name": "score", "state": "ok", "detail": "match: repo's evaluator 0.36423689449571406, 0.36423689449571406; generated 0.36423689449571406"}], "verdict": "ready, image not pushed", "exit": 0}}, "karpathy": {"key": "karpathy", "tab": "Karpathy-style", "task": "autoresearch", "origin": "karpathy/autoresearch at commit 228791f", "fixture": "tests/fixtures/repos/karpathy_autoresearch", "taskdir": ".", "command": "uv run c3-scaffold tests/fixtures/repos/karpathy_autoresearch -o <folder>", "exit": 3, "check_command": "uv run c3-scaffold check <folder>", "reader": "The Karpathy reader has only the prose of program.md to go on, so each rule is a regular expression over its sentences, list items and code spans.", "repo_files": [{"path": "prepare.py", "why": ""}, {"path": "program.md", "why": "contains results.tsv, grep, git reset, LOOP FOREVER"}, {"path": "pyproject.toml", "why": ""}, {"path": "train.py", "why": ""}], "name": "karpathy-autoresearch", "problem": [{"name": "editable", "value": "train.py", "status": "read", "source": "program.md:14", "why": "described in program.md as the file you modify"}, {"name": "submit", "value": "train.py", "status": "read", "source": "program.md:14", "why": "the one editable path"}, {"name": "run_command", "value": "uv run train.py", "status": "read", "source": "program.md:99", "why": "the one command whose output goes to a .log file"}, {"name": "metric", "value": "val_bpb", "status": "read", "source": "program.md:33", "why": "the grep label val_bpb is the only one bound to a goal word: \"The goal is simple: get the lowest val_bpb.\""}, {"name": "direction", "value": "lower", "status": "read", "source": "program.md:33", "why": "the grep label val_bpb is the only one bound to a goal word: \"The goal is simple: get the lowest val_bpb.\""}, {"name": "timeout_seconds", "value": "600", "status": "read", "source": "program.md:108", "why": "the run time limit after which program.md says to kill the run"}, {"name": "instructions", "value": "# autoresearch …", "status": "read", "source": "program.md:1", "why": "program.md, unchanged"}, {"name": "dependencies", "value": "kernels>=0.11.7, matplotlib>=3.10.8, numpy>=2.2.6, pandas> …", "status": "read", "source": "pyproject.toml:7", "why": ""}, {"name": "protected", "value": "prepare.py, pyproject.toml", "status": "read", "source": "program.md:1", "why": "files that program.md names and the agent does not edit; the image gets them for the prepare command"}, {"name": "prepare_command", "value": "uv run prepare.py", "status": "inferred", "source": "program.md:15", "why": "a command that runs a file named prepare… or download… other than the run command's; we run it when the image is built, so the data is in the image"}, {"name": "hardware", "value": "l40", "status": "default", "source": "", "why": "`cuda` appears at train.py:21, so the task needs a GPU; l40 is our default GPU"}, {"name": "image", "value": "null", "status": "unresolved", "source": "", "why": "the task has dependencies, so its image must be built and pushed; name it with --image-repo R, or set source.image_repo or problem.image (status read) in experiment.yaml"}], "settings": [{"name": "model", "value": "openai/gpt-6-luna", "status": "default", "source": "", "why": "our default"}, {"name": "usd", "value": "5", "status": "default", "source": "", "why": "our default"}, {"name": "minutes", "value": "100", "status": "default", "source": "", "why": "the larger of 30 and ten times the timeout (600 s), because the evaluator runs the training and an agent waits for each run"}, {"name": "turn_minutes", "value": "15", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "reflect_minutes", "value": "3", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "exploit", "value": "0.7", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "inspirations", "value": "2", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "bins", "value": "6", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "every", "value": "8", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "window", "value": "20", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "movers", "value": "2", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "pivot_after", "value": "3", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "tidy_every", "value": "10", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "working_prompt", "value": "Read TASK.md first. Your last kept version scored {ref('la …", "status": "default", "source": "", "why": "our fixed text"}, {"name": "reflecting_prompt", "value": "Your change scored {event.value.objectives} (your best: {b …", "status": "default", "source": "", "why": "our fixed text"}], "loop": {"agents": {"value": 1, "status": "default", "source": "", "why": "the Karpathy-style loop"}, "groups": {"value": 1, "status": "default", "source": "", "why": "the Karpathy-style loop"}, "conversation": {"value": "continue", "status": "default", "source": "", "why": "the Karpathy-style loop"}, "start_from": {"value": "last_kept", "status": "default", "source": "", "why": "the Karpathy-style loop"}, "keep": {"value": "if_better", "status": "default", "source": "", "why": "the Karpathy-style loop"}, "kept_per": {"value": "run", "status": "default", "source": "", "why": "the Karpathy-style loop"}, "sees": {"value": ["scores"], "status": "default", "source": "", "why": "the Karpathy-style loop"}, "after_score": {"value": [], "status": "default", "source": "", "why": "the Karpathy-style loop"}, "exchange": {"value": "none", "status": "default", "source": "", "why": "the Karpathy-style loop"}, "stop_after": {"value": null, "status": "default", "source": "", "why": "the Karpathy-style loop"}, "score_when": {"value": "turn_ends", "status": "default", "source": "", "why": "the Karpathy-style loop"}}, "dropped": [], "docs": [["Role", "researcher"], ["AgentSet", "researcher"], ["Store", "scores"], ["Ref", "last-kept"], ["Swarm", "karpathy-autoresearch"]], "tree": [{"name": "experiment.yaml", "for": "you", "note": "every value with its status and source; the only file to edit", "children": []}, {"name": "REPORT.md", "for": "you", "note": "what was read, inferred, defaulted and dropped, then the next commands", "children": []}, {"name": "swarm.yaml", "for": "c3", "note": "the Role, AgentSet, Stores, Refs, Functions, Rules and the Swarm", "children": []}, {"name": "evaluator.yaml", "for": "c3", "note": "the Function that c3 calls to score a submission", "children": []}, {"name": "image/", "for": "c3", "note": "the evaluator's image, built from the dependencies that were read", "children": [{"path": "Dockerfile", "note": "installs the dependencies"}, {"path": "prepare.py", "note": ""}, {"path": "pyproject.toml", "note": ""}]}, {"name": "judge/", "for": "the evaluator", "note": "the adapter and the task's own files, unchanged", "children": [{"path": "common.py", "note": "overlay, child process, timeout and result helpers"}, {"path": "config.json", "note": "metric, direction, editable paths, timeout and what to run"}, {"path": "entry.py", "note": "the adapter for this framework; c3 calls evaluate(version)"}, {"path": "original/prepare.py", "note": ""}, {"path": "original/program.md", "note": ""}, {"path": "original/pyproject.toml", "note": ""}, {"path": "original/train.py", "note": ""}]}, {"name": "starter/", "for": "the agents", "note": "what an agent starts from: the editable files and TASK.md", "children": [{"path": "TASK.md", "note": "how work is scored, then the repo's own instructions"}, {"path": "prepare.py", "note": ""}, {"path": "program.md", "note": ""}, {"path": "pyproject.toml", "note": ""}, {"path": "train.py", "note": ""}]}], "report_first_line": "Not ready: settle the points under \"To settle\", then run `c3-scaffold compile <folder>`.", "judge": {"config": "{\n  \"metric\": \"val_bpb\",\n  \"direction\": \"lower\",\n  \"editable\": [\n    \"train.py\"\n  ],\n  \"timeout_seconds\": 600,\n  \"command\": [\n    \"/opt/problem/.venv/bin/python\",\n    \"train.py\"\n  ],\n  \"home\": \"/opt/home\"\n}", "objective": "neg_val_bpb", "run": "runs the training command as an argument list, never through a shell, with HOME set to the image's home folder, where the image keeps the prepared data", "score": "the number on the last line that starts with val_bpb: in the training's output", "channel": false, "lower": true, "metric": "val_bpb"}, "check": {"steps": [{"name": "unresolved fields", "state": "failed", "detail": "problem.image is unresolved: the task has dependencies, so its image must be built and pushed; name it with --image-repo R, or set source.image_repo or problem.image (status read) in experiment.yaml"}, {"name": "c3 dry run", "state": "skipped", "detail": "not run, because an earlier step failed"}, {"name": "hardware", "state": "skipped", "detail": "not run, because an earlier step failed"}, {"name": "image", "state": "skipped", "detail": "not run, because an earlier step failed"}, {"name": "score", "state": "skipped", "detail": "not run, because an earlier step failed"}], "verdict": "not ready", "exit": 1}}, "coral": {"key": "coral", "tab": "CORAL", "task": "circle_packing", "origin": "Human-Agent-Society/CORAL at commit 0123dfb", "fixture": "tests/fixtures/repos/coral", "taskdir": "examples/circle_packing", "command": "uv run c3-scaffold tests/fixtures/repos/coral --task examples/circle_packing --image-repo c3-scaffold-test -o <folder>", "exit": 0, "check_command": "uv run c3-scaffold check --local <folder>", "reader": "The CORAL reader reads task.yaml, the workspace (workspace.repo_path with seed/ copied over it), the grader package and the private files.", "repo_files": [{"path": "grader/pyproject.toml", "why": ""}, {"path": "grader/src/circle_packing_grader/__init__.py", "why": ""}, {"path": "grader/src/circle_packing_grader/grader.py", "why": ""}, {"path": "litellm_config.yaml", "why": ""}, {"path": "seed/initial_program.py", "why": ""}, {"path": "seed/opencode.json", "why": ""}, {"path": "task.yaml", "why": "has a task section and grader.entrypoint"}], "name": "circle-packing", "problem": [{"name": "editable", "value": "repo", "status": "read", "source": "examples/circle_packing/task.yaml:50", "why": "the workspace (problem.workspace) is written to starter/repo/ and submitted as one folder"}, {"name": "submit", "value": "repo", "status": "read", "source": "examples/circle_packing/task.yaml:50", "why": "the one editable folder"}, {"name": "evaluator", "value": "circle_packing_grader.grader:Grader", "status": "read", "source": "examples/circle_packing/task.yaml:42", "why": ""}, {"name": "metric", "value": "score", "status": "default", "source": "", "why": "CORAL's grader returns one aggregated score"}, {"name": "direction", "value": "higher", "status": "read", "source": "examples/circle_packing/task.yaml:44", "why": "grader.direction maximize"}, {"name": "timeout_seconds", "value": "600", "status": "read", "source": "examples/circle_packing/task.yaml:43", "why": ""}, {"name": "instructions", "value": "Pack N = 26 circles into a unit square (side length 1) to …", "status": "read", "source": "examples/circle_packing/task.yaml:3", "why": "task.description, then task.tips"}, {"name": "dependencies", "value": "numpy, scipy", "status": "inferred", "source": "examples/circle_packing/task.yaml:51", "why": "the pip install lines of workspace.setup, and the dependencies of grader/pyproject.toml except coral"}, {"name": "private", "value": "[]", "status": "default", "source": "", "why": "grader.private is not in task.yaml, so CORAL's default [] applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, {"name": "workspace", "value": "seed", "status": "read", "source": "examples/circle_packing/task.yaml:50", "why": "workspace.repo_path ./examples/circle_packing/seed is the folder examples/circle_packing/seed, found from the repo root; CORAL copies seed/ beside task.yaml over it"}, {"name": "private_applied", "value": "[]", "status": "read", "source": "", "why": "the grader.private entries that c3-scaffold kept out of starter/; written by the tool, do not edit"}, {"name": "grader_package", "value": "grader", "status": "inferred", "source": "", "why": "task.yaml names the preset docker-opencode and has no grader.setup; CORAL's presets install the grader with `uv pip install -e ./grader`, so we install grader/pyproject.toml"}, {"name": "grader_args", "value": "{\"program_file\": \"initial_program.py\"}", "status": "read", "source": "examples/circle_packing/task.yaml:45", "why": ""}, {"name": "task_name", "value": "Circle Packing", "status": "read", "source": "examples/circle_packing/task.yaml:2", "why": ""}, {"name": "image", "value": "c3-scaffold-test/circle-packing:1713ca8de192", "status": "inferred", "source": "", "why": "built from image/ and named by the SHA-256 of its files, under --image-repo c3-scaffold-test"}], "settings": [{"name": "model", "value": "openai/gpt-6-luna", "status": "default", "source": "", "why": "our default"}, {"name": "usd", "value": "5", "status": "default", "source": "", "why": "our default"}, {"name": "minutes", "value": "30", "status": "default", "source": "", "why": "our default"}, {"name": "turn_minutes", "value": "15", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "reflect_minutes", "value": "3", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "exploit", "value": "0.7", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "inspirations", "value": "2", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "bins", "value": "6", "status": "default", "source": "", "why": "the value in c3's examples"}, {"name": "every", "value": "50", "status": "default", "source": "", "why": "islands.migration.every is not in task.yaml, so CORAL's default 50 applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, {"name": "window", "value": "20", "status": "default", "source": "", "why": "islands.migration.rank_window is not in task.yaml, so CORAL's default 20 applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, {"name": "movers", "value": "2", "status": "default", "source": "", "why": "islands.migration.max_per_cycle is not in task.yaml, so CORAL's default 2 applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, {"name": "pivot_after", "value": "5", "status": "default", "source": "", "why": "agents.heartbeat pivot is not in task.yaml, so CORAL's default every 5 applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, {"name": "tidy_every", "value": "10", "status": "default", "source": "", "why": "agents.heartbeat consolidate is not in task.yaml, so CORAL's default every 10 applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, {"name": "working_prompt", "value": "Read TASK.md first. Keep improving the program in your wor …", "status": "default", "source": "", "why": "our fixed text"}, {"name": "reflecting_prompt", "value": "Your change scored {event.value.objectives} (your best: {b …", "status": "default", "source": "", "why": "our fixed text"}], "loop": {"agents": {"value": 1, "status": "default", "source": "", "why": "agents.count is not in task.yaml, so CORAL's default 1 applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, "groups": {"value": 1, "status": "default", "source": "", "why": "islands.count is not in task.yaml, so CORAL's default 1 applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, "conversation": {"value": "continue", "status": "default", "source": "", "why": "CORAL's loop"}, "start_from": {"value": "own_code", "status": "default", "source": "", "why": "CORAL's loop"}, "keep": {"value": "all", "status": "default", "source": "", "why": "CORAL's loop"}, "kept_per": {"value": null, "status": "default", "source": "", "why": "CORAL's loop"}, "sees": {"value": ["scores", "notes", "skills"], "status": "default", "source": "", "why": "CORAL's loop"}, "after_score": {"value": ["reflect", "pivot", "tidy"], "status": "default", "source": "", "why": "agents.heartbeat is not in task.yaml, so CORAL's default reflect every 1, consolidate every 10, pivot every 5, lint_wiki every 10 applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, "exchange": {"value": "move_agents_to_weakest", "status": "default", "source": "", "why": "CORAL's loop"}, "stop_after": {"value": null, "status": "default", "source": "", "why": "run.stop.max_real_attempts is not in task.yaml, so CORAL's default none (no limit) applies; task.yaml names the preset docker-opencode, which we do not read and which may set it"}, "score_when": {"value": "submit", "status": "default", "source": "", "why": "CORAL's loop"}}, "dropped": [{"name": "preset", "value": "docker-opencode", "why": "we do not read CORAL's preset files; values it sets are CORAL's defaults here, or inferred"}, {"name": "agents.heartbeat.lint_wiki", "value": "{\"every\": 10}", "why": "no c3 equivalent (CORAL's default action)"}, {"name": "workspace.results_dir", "value": "./results", "why": "no c3 equivalent"}], "docs": [["Role", "researcher"], ["AgentSet", "researcher"], ["Store", "scores"], ["Store", "notes"], ["Store", "skills"], ["Rule", "tidy-notes"], ["Swarm", "circle-packing"]], "tree": [{"name": "experiment.yaml", "for": "you", "note": "every value with its status and source; the only file to edit", "children": []}, {"name": "REPORT.md", "for": "you", "note": "what was read, inferred, defaulted and dropped, then the next commands", "children": []}, {"name": "swarm.yaml", "for": "c3", "note": "the Role, AgentSet, Stores, Refs, Functions, Rules and the Swarm", "children": []}, {"name": "evaluator.yaml", "for": "c3", "note": "the Function that c3 calls to score a submission", "children": []}, {"name": "image/", "for": "c3", "note": "the evaluator's image, built from the dependencies that were read", "children": [{"path": "Dockerfile", "note": "installs the dependencies"}, {"path": "grader/pyproject.toml", "note": ""}, {"path": "grader/src/circle_packing_grader/__init__.py", "note": ""}, {"path": "grader/src/circle_packing_grader/grader.py", "note": ""}]}, {"name": "judge/", "for": "the evaluator", "note": "the adapter and the task's own files, unchanged", "children": [{"path": "common.py", "note": "overlay, child process, timeout and result helpers"}, {"path": "config.json", "note": "metric, direction, editable paths, timeout and what to run"}, {"path": "entry.py", "note": "the adapter for this framework; c3 calls evaluate(version)"}, {"path": "original/grader/pyproject.toml", "note": ""}, {"path": "original/grader/src/circle_packing_grader/__init__.py", "note": ""}, {"path": "original/grader/src/circle_packing_grader/grader.py", "note": ""}, {"path": "original/repo/initial_program.py", "note": ""}, {"path": "original/repo/opencode.json", "note": ""}]}, {"name": "starter/", "for": "the agents", "note": "what an agent starts from: the editable files and TASK.md", "children": [{"path": "TASK.md", "note": "how work is scored, then the repo's own instructions"}, {"path": "repo/initial_program.py", "note": ""}, {"path": "repo/opencode.json", "note": ""}]}], "report_first_line": "Every field is settled, but the folder is not checked yet: run `c3-scaffold check <folder>` to decide whether it is ready.", "judge": {"config": "{\n  \"metric\": \"score\",\n  \"direction\": \"higher\",\n  \"editable\": [\n    \"repo\"\n  ],\n  \"timeout_seconds\": 600,\n  \"grader\": {\n    \"entrypoint\": \"circle_packing_grader.grader:Grader\",\n    \"timeout\": 600,\n    \"args\": {\n      \"program_file\": \"initial_program.py\"\n    },\n    \"private\": [],\n    \"direction\": \"maximize\"\n  },\n  \"task\": {\n    \"id\": \"Circle Packing\",\n    \"name\": \"Circle Packing\",\n    \"description\": \"Pack N = 26 circles into a unit square (side length 1) to ma …\"\n  }\n}", "objective": "score", "run": "creates the task's grader class (grader.entrypoint) with CORAL's GraderConfig and calls its grade() on the submitted repo/ folder", "score": "the aggregated score of the bundle that grade() returns", "channel": true, "lower": false, "metric": "score"}, "check": {"steps": [{"name": "unresolved fields", "state": "ok", "detail": "every field is settled and the generated files are current"}, {"name": "c3 dry run", "state": "ok", "detail": "accepted"}, {"name": "hardware", "state": "skipped", "detail": "no hardware is set, so c3 runs the evaluator on its default machine"}, {"name": "image", "state": "ok", "detail": "c3-scaffold-test/circle-packing:1713ca8de192 is on this machine; it still has to be pushed"}, {"name": "score", "state": "ok", "detail": "match: repo's evaluator 0.36410189352798084, 0.36410189352798084; generated 0.36410189352798084"}], "verdict": "ready, image not pushed", "exit": 0}}}, "rows": {"karpathy": {"agents": 1, "groups": 1, "conversation": "continue", "start_from": "last_kept", "keep": "if_better", "kept_per": "run", "sees": ["scores"], "after_score": [], "exchange": "none", "stop_after": null, "score_when": "turn_ends"}, "openevolve": {"agents": 4, "groups": 2, "conversation": "fresh", "start_from": "archive_sample", "keep": "best_per_niche", "kept_per": "group", "sees": ["parent", "inspirations"], "after_score": [], "exchange": "copy_best_to_next", "stop_after": 400, "score_when": "submit"}, "coral": {"agents": 4, "groups": 2, "conversation": "continue", "start_from": "own_code", "keep": "all", "kept_per": null, "sees": ["scores", "notes", "skills"], "after_score": ["reflect", "pivot", "tidy"], "exchange": "move_agents_to_weakest", "stop_after": null, "score_when": "submit"}}, "blocks": {"agents": "int", "groups": "int", "conversation": ["continue", "fresh"], "start_from": ["last_kept", "own_code", "archive_sample"], "keep": ["if_better", "all", "best_per_niche"], "kept_per": ["run", "group", "agent", null], "sees": ["scores", "parent", "inspirations", "notes", "skills"], "after_score": ["reflect", "pivot", "tidy"], "exchange": ["none", "copy_best_to_next", "move_agents_to_weakest"], "stop_after": "int", "score_when": ["submit", "turn_ends"]}}</script>
+<script>// A port of two pieces of c3-scaffold for the page's block editor: blocks.conflicts() and the list of documents that
+// compiler.compile_loop() writes. tests in the scratch folder compare this file with the Python code over every
+// combination of block values.
+(function (root) {
+  "use strict";
+
+  var CHOICES = {
+    conversation: ["continue", "fresh"],
+    start_from: ["last_kept", "own_code", "archive_sample"],
+    keep: ["if_better", "all", "best_per_niche"],
+    kept_per: ["run", "group", "agent", null],
+    sees: ["scores", "parent", "inspirations", "notes", "skills"],
+    after_score: ["reflect", "pivot", "tidy"],
+    exchange: ["none", "copy_best_to_next", "move_agents_to_weakest"],
+    score_when: ["submit", "turn_ends"]
+  };
+
+  function isCount(v) { return Number.isInteger(v) && v >= 1; }
+  function py(v) { return v === null || v === undefined ? "None" : String(v); }
+  function has(list, v) { return list.indexOf(v) !== -1; }
+
+  function effectiveExchange(loop) {
+    if (!isCount(loop.groups) || loop.groups < 2) { return "none"; }
+    return loop.exchange;
+  }
+
+  // One sentence per broken rule, in the order and the words of blocks.conflicts().
+  function conflicts(loop) {
+    var start = loop.start_from, keep = loop.keep, keptPer = loop.kept_per;
+    var sees = loop.sees || [], after = loop.after_score || [];
+    var found = [];
+    if (start === "archive_sample" && keep !== "best_per_niche") {
+      found.push("start_from archive_sample needs keep best_per_niche, but keep is " + py(keep) + ".");
+    }
+    if (keep === "best_per_niche" && start !== "archive_sample") {
+      found.push("keep best_per_niche needs start_from archive_sample, but start_from is " + py(start) + ".");
+    }
+    ["parent", "inspirations"].forEach(function (name) {
+      if (has(sees, name) && !(start === "archive_sample" && keep === "best_per_niche")) {
+        found.push("sees " + name + " needs start_from archive_sample and keep best_per_niche, " +
+                   "but start_from is " + py(start) + " and keep is " + py(keep) + ".");
+      }
+    });
+    if (start === "last_kept" && keep !== "if_better") {
+      found.push("start_from last_kept needs keep if_better, but keep is " + py(keep) + ".");
+    }
+    if (keep === "if_better" && start !== "last_kept") {
+      found.push("keep if_better needs start_from last_kept, but start_from is " + py(start) + ".");
+    }
+    if (start === "own_code" && keep !== "all") {
+      found.push("start_from own_code needs keep all, but keep is " + py(keep) + ".");
+    }
+    if (keep === "if_better" && keptPer === null) {
+      found.push("keep if_better needs a kept_per (run, group or agent), but kept_per is not used.");
+    }
+    if (keep === "best_per_niche" && keptPer !== "group") {
+      found.push("keep best_per_niche needs kept_per group, but kept_per is " + py(keptPer) + ".");
+    }
+    if (loop.exchange === "copy_best_to_next" && keep !== "best_per_niche") {
+      found.push("exchange copy_best_to_next needs keep best_per_niche, but keep is " + py(keep) + ".");
+    }
+    ["reflect", "tidy"].forEach(function (name) {
+      if (has(after, name) && !has(sees, "notes")) {
+        found.push("after_score " + name + " needs sees notes, but sees is " + (sees.join(", ") || "empty") + ".");
+      }
+    });
+    if (has(after, "pivot") && !has(sees, "scores")) {
+      found.push("after_score pivot needs sees scores, but sees is " + (sees.join(", ") || "empty") + ".");
+    }
+    if (isCount(loop.agents) && isCount(loop.groups) && loop.agents < loop.groups) {
+      found.push("agents is " + loop.agents + " but groups is " + loop.groups +
+                 ": a group without an agent is never worked on.");
+    }
+    return found;
+  }
+
+  // The documents of swarm.yaml for a loop without conflicts, in the order compile_loop() writes them. Each has the
+  // kind and name that the compiler gives it, and `because`: the block value that puts it there.
+  function documents(loop, swarmName) {
+    var sees = loop.sees, after = loop.after_score;
+    var sampled = loop.start_from === "archive_sample";
+    var niches = loop.keep === "best_per_niche";
+    var role = sampled ? "mutator" : "researcher";
+    var label = niches ? "island" : "group";
+    var spread = loop.groups > 1 || niches;
+    var exchange = effectiveExchange(loop);
+    var docs = [];
+
+    var states = [];
+    if (sampled) { states.push({ name: "picking", because: "start_from archive_sample: the turn starts by sampling a parent from the archive" }); }
+    states.push({ name: sampled ? "mutating" : "working", because: "the agent's turn: it edits and submits" });
+    states.push({ name: "scoring", because: "calls the evaluator Function of evaluator.yaml" });
+    if (has(after, "reflect")) { states.push({ name: "reflecting", because: "after_score reflect: a short turn that posts one note" }); }
+    docs.push({ kind: "Role", name: role, states: states,
+                because: sampled ? "start_from archive_sample gives the role mutator" : "start_from " + loop.start_from + " gives the role researcher" });
+
+    var set = loop.agents + (loop.agents === 1 ? " agent" : " agents");
+    if (spread) { set += ", spread over " + loop.groups + (loop.groups === 1 ? " " + label : " " + label + "s"); }
+    if (loop.conversation === "fresh") { set += ", each turn with a fresh conversation"; }
+    docs.push({ kind: "AgentSet", name: role, because: set });
+
+    if (niches) { docs.push({ kind: "Store", name: "archive", because: "keep best_per_niche: one collection of kept programs per island" }); }
+    docs.push({ kind: "Store", name: "scores", because: "always written: the log of scored attempts, which the Swarm ranks by" });
+    if (has(sees, "notes")) { docs.push({ kind: "Store", name: "notes", because: "sees notes" }); }
+    if (has(sees, "skills")) { docs.push({ kind: "Store", name: "skills", because: "sees skills" }); }
+
+    if (loop.keep === "if_better") { docs.push({ kind: "Ref", name: "last-kept", because: "keep if_better: the version that a later attempt has to beat" }); }
+    if (niches) { docs.push({ kind: "Ref", name: "starter", because: "keep best_per_niche: the starter, used while the archive is empty" }); }
+
+    if (niches) { docs.push({ kind: "Function", name: "map-elites", because: "keep best_per_niche: inserts into the archive and samples from it" }); }
+    if (exchange === "copy_best_to_next") { docs.push({ kind: "Function", name: "ring-migrants", because: "exchange copy_best_to_next, with two or more groups" }); }
+    if (exchange === "move_agents_to_weakest") { docs.push({ kind: "Function", name: "best-recent", because: "exchange move_agents_to_weakest, with two or more groups" }); }
+
+    if (has(after, "tidy")) { docs.push({ kind: "Rule", name: "tidy-notes", because: "after_score tidy" }); }
+    if (exchange === "copy_best_to_next") { docs.push({ kind: "Rule", name: "copy-best-to-next-island", because: "exchange copy_best_to_next, with two or more groups" }); }
+    if (exchange === "move_agents_to_weakest") { docs.push({ kind: "Rule", name: "move-to-weakest-group", because: "exchange move_agents_to_weakest, with two or more groups" }); }
+
+    var stops = loop.stop_after !== null;
+    docs.push({ kind: "Swarm", name: swarmName, stop: stops,
+                because: stops ? "stop_after " + loop.stop_after + ": the run stops when that many attempts are scored"
+                               : "stop_after is null, so only the budget limits end the run" });
+    return docs;
+  }
+
+  root.C3Logic = { CHOICES: CHOICES, conflicts: conflicts, documents: documents, effectiveExchange: effectiveExchange };
+})(typeof window !== "undefined" ? window : globalThis);
+</script>
+<script>
+(function () {
+  "use strict";
+  var DATA = JSON.parse(document.getElementById("page-data").textContent);
+  var L = window.C3Logic;
+  var NS = "http://www.w3.org/2000/svg";
+  var ORDER = ["karpathy", "openevolve", "coral"];
+  var BLOCK_ORDER = ["agents", "groups", "conversation", "start_from", "keep", "kept_per", "sees", "after_score",
+                     "exchange", "stop_after", "score_when"];
+  var WHAT = {
+    agents: "how many agents work at once",
+    groups: "how many groups (islands) the agents are spread over",
+    conversation: "whether an agent keeps its conversation between turns, or starts each turn with a new one",
+    start_from: "what is in the workspace when a turn starts: the last kept version, the agent's own code, or a program sampled from the archive",
+    keep: "what happens to a scored version: kept only if it beats the last kept one, every one recorded, or the best kept for each niche of code length and score",
+    kept_per: "whether there is one kept version for the run, for each group or for each agent",
+    sees: "what an agent is shown: the scores, the sampled parent, other strong programs, shared notes, shared skills",
+    after_score: "what follows a score: a short turn that posts a note, a hint to change approach after several attempts without a new best, a request to tidy the notes",
+    exchange: "how groups exchange work: not at all, each island's best is copied to the next island, or the agents with the best recent scores move to the weakest group",
+    stop_after: "the number of scored attempts after which the run stops; with null only the budget ends it",
+    score_when: "what is scored: only a submitted change, or also a turn that runs out of time"
+  };
+  var current = null;      // the example on show
+  var edited = null;       // the editor's loop values
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === "class") { node.className = attrs[k]; } else { node.setAttribute(k, attrs[k]); }
+    });
+    (children || []).forEach(function (c) { node.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+    return node;
+  }
+  function clear(node) { while (node.firstChild) { node.removeChild(node.firstChild); } return node; }
+  function mark(status) {
+    var svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "mk");
+    svg.setAttribute("aria-hidden", "true");
+    var use = document.createElementNS(NS, "use");
+    use.setAttribute("href", "#m-" + status);
+    svg.appendChild(use);
+    return svg;
+  }
+  function tag(status) { return el("span", { class: "st st-" + status }, [mark(status), status]); }
+  function code(text) { return el("code", {}, [text]); }
+  function shown(value) {
+    if (value === null) { return "null"; }
+    if (Array.isArray(value)) { return value.length ? value.join(", ") : "[]"; }
+    return String(value);
+  }
+  function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+  // The text with a break opportunity after each / (and after each _ when `names` is set), so that a long path or
+  // name wraps between its parts.
+  function breakable(text, names) {
+    var span = document.createElement("span");
+    String(text).split(names ? /(?<=[\/_])/ : /(?<=\/)/).forEach(function (part, i) {
+      if (i) { span.appendChild(document.createElement("wbr")); }
+      span.appendChild(document.createTextNode(part));
+    });
+    return span;
+  }
+
+  // --- 1 Find ------------------------------------------------------------------------------------------------------
+  function renderFind(ex) {
+    Array.prototype.forEach.call($("rules").children, function (li) {
+      li.className = li.getAttribute("data-fw") === ex.key ? "on" : "";
+    });
+    $("find-title").textContent = ex.taskdir === "." ? "the repo's root" : ex.taskdir + "/";
+    $("find-origin").textContent = ex.origin;
+    var list = clear($("find-files"));
+    ex.repo_files.forEach(function (f) {
+      list.appendChild(el("li", { class: f.why ? "hit" : "" },
+        [el("span", { class: "p" }, [f.path]), el("span", { class: "why" }, [f.why])]));
+    });
+    clear($("find-ran")).appendChild(document.createTextNode("These are the files of the task in " + ex.fixture +
+      ", the copy that the tests keep. The command for this example: "));
+    $("find-ran").appendChild(el("b", {}, [ex.command]));
+  }
+
+  // --- 2 Read ------------------------------------------------------------------------------------------------------
+  function fieldTable(table, rows, prefix) {
+    clear(table);
+    table.appendChild(el("thead", {}, [el("tr", {}, ["Field", "Value", "Status", "Where it came from"].map(function (h) {
+      return el("th", { scope: "col" }, [h]);
+    }))]));
+    var body = el("tbody");
+    rows.forEach(function (f) {
+      var from = el("td", {}, []);
+      if (f.source) { from.appendChild(el("span", { class: "m" }, [breakable(f.source)])); }
+      if (f.why) { from.appendChild(el("span", { class: "why" }, [f.why])); }
+      body.appendChild(el("tr", { class: "is-" + f.status }, [
+        el("td", { class: "m" }, [prefix + f.name]), el("td", { class: "m" }, [breakable(f.value)]),
+        el("td", {}, [tag(f.status)]), from]));
+    });
+    table.appendChild(body);
+  }
+  function renderRead(ex) {
+    $("read-reader").textContent = ex.reader;
+    fieldTable($("fields-problem"), ex.problem, "");
+    fieldTable($("fields-settings"), ex.settings, "");
+    $("settings-summary").textContent = "The settings section: model, budget and the loop's numbers";
+    var table = clear($("fields-dropped"));
+    table.appendChild(el("thead", {}, [el("tr", {}, ["Name in the repo", "Value", "Why it was dropped"].map(function (h) {
+      return el("th", { scope: "col" }, [h]);
+    }))]));
+    var body = el("tbody");
+    ex.dropped.forEach(function (d) {
+      body.appendChild(el("tr", {}, [el("td", { class: "m" }, [breakable(d.name)]), el("td", { class: "m" }, [breakable(d.value)]),
+                                     el("td", {}, [d.why])]));
+    });
+    if (!ex.dropped.length) { body.appendChild(el("tr", {}, [el("td", { colspan: "3" }, ["Nothing was dropped for this repo."])])); }
+    table.appendChild(body);
+    $("dropped-summary").textContent = ex.dropped.length
+      ? "Dropped values of the repo, each with its reason" : "Dropped values of the repo: none for this one";
+  }
+
+  // --- 3 Blocks ----------------------------------------------------------------------------------------------------
+  function renderBlocks(ex) {
+    var table = clear($("blocks-table"));
+    var head = el("tr", {}, [el("th", { scope: "col" }, ["Block"])]);
+    ORDER.forEach(function (key) {
+      var name = DATA.examples[key].tab;
+      head.appendChild(el("th", { scope: "col", class: key === ex.key ? "on" : "" },
+        key === ex.key ? [name, el("span", {}, ["as read from this repo"])] : [name]));
+    });
+    table.appendChild(el("thead", {}, [head]));
+    var body = el("tbody");
+    var differing = [];
+    BLOCK_ORDER.forEach(function (block) {
+      var row = el("tr", {}, [el("td", {}, [el("span", { class: "m" }, [block]), el("span", { class: "what" }, [WHAT[block]])])]);
+      ORDER.forEach(function (key) {
+        var on = key === ex.key;
+        var value = on ? ex.loop[block].value : DATA.rows[key][block];
+        var cell = el("td", { class: "m" + (on ? " on" : "") }, [breakable(shown(value), true)]);
+        if (on && (ex.loop[block].status === "read" || !same(value, DATA.rows[key][block]))) {
+          cell.appendChild(tag(ex.loop[block].status));
+          differing.push(block);
+        }
+        row.appendChild(cell);
+      });
+      body.appendChild(row);
+    });
+    table.appendChild(body);
+    var note = clear($("blocks-note"));
+    if (!differing.length) {
+      note.appendChild(el("p", {}, ["For this repo every block keeps the value of the framework's row."]));
+      return;
+    }
+    note.appendChild(el("p", {}, ["For this repo these blocks do not simply keep the row's value:"]));
+    note.appendChild(el("ul", {}, differing.map(function (block) {
+      var f = ex.loop[block];
+      var from = [f.source, f.why].filter(function (t) { return t; }).join(": ");
+      return el("li", {}, [el("span", { class: "m" }, [block + " " + shown(f.value)]), tag(f.status),
+                           el("span", { class: "why" }, [breakable(from)])]);
+    })));
+  }
+
+  // --- 4 Compile ---------------------------------------------------------------------------------------------------
+  function loopOf(ex) {
+    var loop = {};
+    BLOCK_ORDER.forEach(function (b) { loop[b] = JSON.parse(JSON.stringify(ex.loop[b].value)); });
+    return loop;
+  }
+  function buildEditor() {
+    var form = clear($("editor"));
+    function number(block, hint) {
+      var input = el("input", { type: "number", min: "1", step: "1", id: "ed-" + block, inputmode: "numeric" });
+      if (hint) { input.setAttribute("placeholder", "null"); }
+      input.addEventListener("change", function () {
+        var text = input.value.trim();
+        if (text === "" && hint) { edited[block] = null; }
+        else if (/^[0-9]+$/.test(text) && parseInt(text, 10) >= 1) { edited[block] = parseInt(text, 10); }
+        renderEditor();
+      });
+      return el("div", { class: "ctl", "data-block": block },
+        [el("label", { for: "ed-" + block }, [block + (hint ? " (empty for null)" : "")]), input]);
+    }
+    function select(block) {
+      var input = el("select", { id: "ed-" + block }, L.CHOICES[block].map(function (v) {
+        return el("option", { value: v === null ? "" : v }, [v === null ? "null" : v]);
+      }));
+      input.addEventListener("change", function () {
+        edited[block] = input.value === "" ? null : input.value;
+        renderEditor();
+      });
+      return el("div", { class: "ctl", "data-block": block }, [el("label", { for: "ed-" + block }, [block]), input]);
+    }
+    function checks(block) {
+      var box = el("div", { class: "checks" }, L.CHOICES[block].map(function (v) {
+        var input = el("input", { type: "checkbox", value: v });
+        input.addEventListener("change", function () {
+          edited[block] = L.CHOICES[block].filter(function (name) {
+            return box.querySelector('input[value="' + name + '"]').checked;
+          });
+          renderEditor();
+        });
+        return el("label", {}, [input, v]);
+      }));
+      return el("fieldset", { "data-block": block }, [el("legend", {}, [block]), box]);
+    }
+    [number("agents"), number("groups"), select("conversation"), select("start_from"), select("keep"),
+     select("kept_per"), select("exchange"), number("stop_after", true), select("score_when"),
+     checks("sees"), checks("after_score")].forEach(function (c) { form.appendChild(c); });
+  }
+  function renderEditor() {
+    var original = loopOf(current), changed = [];
+    BLOCK_ORDER.forEach(function (block) {
+      var holder = $("editor").querySelector('[data-block="' + block + '"]');
+      var value = edited[block];
+      if (Array.isArray(value)) {
+        Array.prototype.forEach.call(holder.querySelectorAll("input"), function (i) { i.checked = value.indexOf(i.value) !== -1; });
+      } else {
+        $("ed-" + block).value = value === null ? "" : value;
+      }
+      var differs = !same(value, original[block]);
+      holder.classList.toggle("changed", differs);
+      if (differs) { changed.push(block); }
+    });
+    $("editor-changed").textContent = changed.length ? "Changed from this repo: " + changed.join(", ") + "."
+                                                     : "These are this repo's values.";
+    $("editor-reset").hidden = !changed.length;
+    var out = clear($("editor-result"));
+    var found = L.conflicts(edited);
+    if (found.length) {
+      out.className = "result refused";
+      out.appendChild(el("h3", {}, ["compile refuses this loop"]));
+      out.appendChild(el("ul", {}, found.map(function (s) { return el("li", {}, [s]); })));
+      return;
+    }
+    out.className = "result";
+    out.appendChild(el("h3", {}, ["swarm.yaml holds these documents"]));
+    out.appendChild(el("ul", { class: "docs" }, L.documents(edited, current.name).map(function (d) {
+      var li = el("li", {}, [el("span", { class: "kind" }, [d.kind]), el("span", { class: "name" }, [d.name]),
+                             el("span", { class: "because" }, [d.because])]);
+      if (d.states) {
+        var states = el("span", { class: "states" }, ["states: "]);
+        d.states.forEach(function (s, i) {
+          states.appendChild(code(s.name));
+          states.appendChild(document.createTextNode(" (" + s.because + ")" + (i < d.states.length - 1 ? ", " : "")));
+        });
+        li.appendChild(states);
+      }
+      return li;
+    })));
+  }
+  function resetEditor() {
+    edited = loopOf(current);
+    $("editor-origin").textContent = "from " + current.tab + " " + current.task;
+    renderEditor();
+  }
+
+  // --- 5 Folder ----------------------------------------------------------------------------------------------------
+  function renderFolder(ex) {
+    $("folder-title").textContent = "<folder>/";
+    var list = clear($("folder-files"));
+    ex.tree.forEach(function (entry) {
+      list.appendChild(el("li", {}, [el("span", { class: "p" }, [entry.name]),
+        el("span", { class: "why" }, [el("span", { class: "who" }, [entry["for"]]), ": " + entry.note])]));
+      entry.children.forEach(function (c) {
+        list.appendChild(el("li", {}, [el("span", { class: "p sub" }, [c.path]), el("span", { class: "why" }, [c.note])]));
+      });
+    });
+    $("report-line").textContent = ex.report_first_line;
+    $("folder-ran").textContent = "The command exited with code " + ex.exit + (ex.exit === 0
+      ? ": every field is settled." : ": the folder is written, but a field is unresolved.");
+  }
+
+  // --- 6 Score -----------------------------------------------------------------------------------------------------
+  function renderScore(ex) {
+    var j = ex.judge;
+    var editable = ex.problem.filter(function (f) { return f.name === "editable"; })[0].value;
+    var timeout = ex.problem.filter(function (f) { return f.name === "timeout_seconds"; })[0].value;
+    $("judge-editable").textContent = "for this repo: " + editable;
+    $("judge-run").textContent = "In a child process with its own session and the task's timeout (" + timeout +
+      " s), the adapter " + j.run + ". When the time runs out, it kills the child's whole process group and " +
+      "returns the status timeout.";
+    $("judge-result").textContent = (j.channel
+      ? "The child sends its result as one JSON document over a pipe that the processes it starts do not inherit, " +
+        "because evaluators print freely and a result file could be overwritten. The adapter trusts a result only " +
+        "from a child that exits with code 0. The score is " + j.score + "."
+      : "The adapter trusts the output only from a run that exits with code 0. The score is " + j.score + ". That " +
+        "line is printed by code the agent edits, so an agent could print a false one. The original framework " +
+        "works the same way, and REPORT.md says so.");
+    $("judge-objective").textContent = "c3 maximises every objective. " + (j.lower
+      ? "This task's " + j.metric + " is lower-is-better, so the adapter negates the score and names it " + j.objective + ". "
+      : "This task's " + j.metric + " is higher-is-better, so the adapter returns it unchanged as " + j.objective + ". ") +
+      "A value that is not a finite number gives no objectives and the status invalid. The other statuses are " +
+      "valid, timeout, crashed and rejected.";
+    $("judge-config").textContent = j.config;
+  }
+
+  // --- 7 Check -----------------------------------------------------------------------------------------------------
+  function renderCheck(ex) {
+    $("check-command").textContent = ex.check_command;
+    var list = clear($("check-steps"));
+    ex.check.steps.forEach(function (s) {
+      list.appendChild(el("li", {}, [el("span", {}, [s.name]), el("span", { class: "state ck-" + s.state }, [s.state]),
+                                     el("span", { class: "detail" }, [s.detail])]));
+    });
+    $("check-verdict").textContent = ex.check.verdict;
+    $("check-verdict").className = ex.check.verdict.indexOf("ready") === 0 ? "ck-ok" : "ck-failed";
+    $("check-exit").textContent = "exit code " + ex.check.exit;
+    $("check-note").textContent = ex.check.exit === 0
+      ? "The image was built on this machine and not pushed, so we ran check with --local, and the verdict says so."
+      : "This repo needs an image with its dependencies, and we gave no --image-repo, so problem.image is " +
+        "unresolved and check stops at its first step. The other four steps are not run.";
+  }
+
+  function show(key) {
+    current = DATA.examples[key];
+    renderFind(current); renderRead(current); renderBlocks(current); resetEditor();
+    renderFolder(current); renderScore(current); renderCheck(current);
+  }
+
+  buildEditor();
+  $("editor-reset").addEventListener("click", resetEditor);
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="ex"]'), function (input) {
+    input.addEventListener("change", function () { if (input.checked) { show(input.value); } });
+  });
+  var wanted = (location.hash.match(/^#ex=(\w+)$/) || [])[1];
+  if (wanted && DATA.examples[wanted]) { document.querySelector('input[name="ex"][value="' + wanted + '"]').checked = true; }
+  show(document.querySelector('input[name="ex"]:checked').value);
+})();
+</script>
+</body>
+</html>
