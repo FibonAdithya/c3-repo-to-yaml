@@ -147,3 +147,20 @@ def test_load_rejects_bad_timeout(tmp_path, value):
 def test_load_accepts_good_or_unresolved_direction_and_timeout(tmp_path, name, value, status):
     p = _set_problem(tmp_path, name, value, status)
     assert load(p).problem[name].value == value
+
+
+@pytest.mark.parametrize("name", ["private", "private_absent"])
+@pytest.mark.parametrize("value", ["hidden", ["answers", 3], ["answers", None], {"answers": True}])
+def test_load_rejects_private_lists_that_are_not_lists_of_paths(tmp_path, name, value):
+    p = _set_problem(tmp_path, name, value)
+    with pytest.raises(ExperimentError, match=rf"problem\.{name} is .*; allowed: a list of paths") as err:
+        load(p)
+    assert "\n" not in str(err.value)
+
+
+@pytest.mark.parametrize("name", ["private", "private_absent"])
+@pytest.mark.parametrize("value,status", [(["answers", "key.txt"], "read"), ([], "default"), ("hidden", "unresolved"),
+                                          ({"a": 1}, "unresolved")])
+def test_load_accepts_private_lists_of_paths_or_unresolved(tmp_path, name, value, status):
+    p = _set_problem(tmp_path, name, value, status)
+    assert load(p).problem[name].value == value

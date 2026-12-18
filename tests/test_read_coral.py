@@ -658,3 +658,110 @@ def test_first_report_line_names_the_rescaffold_only_when_a_point_needs_it(tmp_p
     assert main([str(root2), "-o", str(out2)]) == 3              # no --image-repo: the image is unresolved
     first = (out2 / "REPORT.md").read_text().splitlines()[0]
     assert "c3-scaffold compile" in first and "--force" not in first, first
+
+
+# --- Fix round 3: compile trusts the scaffold's private entries and checks only added ones -------------------------
+
+def limit_layout(tmp_path: Path) -> Path:
+    """Workspace `.` (CORAL's default) plus seed/answers/x.txt, which is public, and a private answers/ folder."""
+    root = tmp_path / "repo"
+    task = root / "t"
+    (task / "seed" / "answers").mkdir(parents=True)
+    (task / "answers").mkdir()
+    (task / "task.yaml").write_text(BASE + "  private:\n    - answers\n")
+    (task / "seed" / "answers" / "x.txt").write_text("public\n")
+    (task / "answers" / "key.txt").write_text("the answer\n")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    assert (out / "starter" / "repo" / "answers" / "x.txt").read_text() == "public\n"
+    return out
+
+
+def test_compile_trusts_the_private_entries_the_scaffold_applied(tmp_path):
+    out = limit_layout(tmp_path)
+    applied = load(out / "experiment.yaml").problem["private_applied"]
+    assert (applied.value, applied.status) == (["answers"], "read")
+    assert main(["compile", str(out)]) == 0
+    doc = yaml.safe_load((out / "experiment.yaml").read_text())
+    doc["settings"]["usd"] = {"value": 7, "status": "read"}
+    (out / "experiment.yaml").write_text(HEADER + yaml.safe_dump(doc, sort_keys=False))
+    assert main(["compile", str(out)]) == 0
+
+
+@pytest.mark.parametrize("spelling", ["./hidden", "hidden/", "hidden/../hidden"])
+def test_an_added_entry_in_any_spelling_is_checked(tmp_path, capsys, spelling):
+    out = addpriv(tmp_path, binary=False)
+    edit_problem(out, private=lambda f: {**f, "value": f["value"] + [spelling]})
+    before = snapshot(out)
+    capsys.readouterr()
+    assert main(["compile", str(out)]) == 2
+    assert "repo/hidden/h.txt" in capsys.readouterr().err
+    assert snapshot(out) == before
+
+
+def test_removing_an_applied_entry_compiles_and_the_report_follows(tmp_path):
+    out = addpriv(tmp_path, binary=False)
+    assert "grader.private (answers)" in (out / "REPORT.md").read_text()
+    edit_problem(out, private=lambda f: {**f, "value": []})
+    assert main(["compile", str(out)]) == 0
+    report = (out / "REPORT.md").read_text()
+    assert "grader.private (" not in report and "not fully hidden" not in report
+
+
+def test_an_applied_entry_that_nothing_accounts_for_is_refused(tmp_path, capsys):
+    # Chosen: compile refuses an entry of the recorded list that neither judge/private/ nor private_absent accounts for.
+    out = addpriv(tmp_path, binary=False)
+    edit_problem(out, private=lambda f: {**f, "value": f["value"] + ["hidden"]},
+                 private_applied=lambda f: {**f, "value": f["value"] + ["hidden"]})
+    before = snapshot(out)
+    capsys.readouterr()
+    assert main(["compile", str(out)]) == 2
+    assert "hidden" in capsys.readouterr().err
+    assert snapshot(out) == before
+
+
+@pytest.mark.parametrize("change", [lambda f: None, lambda f: {"value": "answers", "status": "read"}])
+def test_a_missing_or_broken_applied_record_is_refused(tmp_path, capsys, change):
+    out = addpriv(tmp_path, binary=False)
+    doc = yaml.safe_load((out / "experiment.yaml").read_text())
+    new = change(doc["problem"]["private_applied"])
+    if new is None:
+        del doc["problem"]["private_applied"]
+    else:
+        doc["problem"]["private_applied"] = new
+    (out / "experiment.yaml").write_text(HEADER + yaml.safe_dump(doc, sort_keys=False))
+    capsys.readouterr()
+    assert main(["compile", str(out)]) == 2
+    assert "--force" in capsys.readouterr().err
+
+
+def test_a_private_entry_below_a_dropped_folder_is_recorded_as_absent(tmp_path):
+    root = tmp_path / "repo"
+    task = root / "t"
+    (task / "seed").mkdir(parents=True)
+    (task / "target" / "answers").mkdir(parents=True)
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    (task / "target" / "answers" / "key.txt").write_text("the answer\n")
+    (task / "task.yaml").write_text(BASE + "  private:\n    - target/answers\nworkspace:\n  repo_path: ./seed\n")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    assert load(out / "experiment.yaml").problem["private_absent"].value == ["target/answers"]
+    assert "judge/private/ holds nothing of target/answers" in (out / "REPORT.md").read_text()
+    assert main(["compile", str(out)]) == 0
+
+
+def test_a_private_entry_below_a_symbolic_link_is_recorded_as_absent(tmp_path):
+    root = tmp_path / "repo"
+    task = root / "t"
+    (task / "seed").mkdir(parents=True)
+    (task / "real" / "answers").mkdir(parents=True)
+    (task / "seed" / "program.py").write_text("VALUE = 1\n")
+    (task / "real" / "answers" / "key.txt").write_text("the answer\n")
+    (task / "link").symlink_to(task / "real")
+    (task / "task.yaml").write_text(BASE + "  private:\n    - link/answers\nworkspace:\n  repo_path: ./seed\n")
+    out = tmp_path / "out"
+    assert main([str(root), "-o", str(out), "--image-repo", IMAGE_REPO]) == 0
+    assert load(out / "experiment.yaml").problem["private_absent"].value == ["link/answers"]
+    report = (out / "REPORT.md").read_text()
+    assert "judge/private/ holds nothing of link/answers" in report and "symbolic link" in report
+    assert main(["compile", str(out)]) == 0

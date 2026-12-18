@@ -12,6 +12,7 @@ STATUSES = ("read", "inferred", "default", "unresolved")
 # The words that a field's reason uses when only scaffolding the repo again can settle it; REPORT.md's first line looks
 # for them.
 RESCAFFOLD = "run c3-scaffold on the repo again with --force"
+PATH_LISTS = ("private", "private_absent")      # problem fields whose settled value is a list of paths
 FRAMEWORKS = ("karpathy", "openevolve", "coral")
 SECTIONS = ("problem", "loop", "settings")
 HEADER = (
@@ -99,6 +100,8 @@ def _parse_field(section: str, name: str, raw: Any) -> Field:
             raise _fail(f"{where} is {f.value!r}; allowed: higher, lower.")
         if name == "timeout_seconds" and not is_count(f.value):
             raise _fail(f"{where} is {f.value!r}; allowed: an integer of at least 1.")
+        if name in PATH_LISTS and not (isinstance(f.value, list) and all(isinstance(v, str) for v in f.value)):
+            raise _fail(f"{where} is {f.value!r}; allowed: a list of paths.")
     return f
 
 

@@ -104,27 +104,34 @@ def _coral_private(e: Experiment, task_files: dict[str, bytes]) -> dict[str, byt
 
 
 def _coral_compile_check(e: Experiment, out: Path) -> None:
-    """compile copies no repo files and moves none, so it refuses (1) a folder where a file under starter/repo/ or
-    judge/original/repo/ lies inside a private entry, and (2) a private entry that judge/private/ does not hold,
-    unless the scaffold recorded it in problem.private_absent."""
-    roots = _private_roots(e)
+    """compile copies and moves no repo files. The scaffold kept the entries of problem.private_applied out of starter/
+    with the exact layer of every file, so compile trusts them. An entry added by hand is tested against every file
+    under starter/repo/ and judge/original/repo/ through every workspace layer (the folder does not record a file's
+    layer, so any layer that maps it inside the entry refuses). Every private entry must be in judge/private/ unless
+    the scaffold recorded it in problem.private_absent."""
+    applied_field = e.problem.get("private_applied")
+    if applied_field is None or applied_field.status == "unresolved" or not isinstance(applied_field.value, list) \
+            or not all(isinstance(p, str) for p in applied_field.value):
+        raise ExperimentError(f"experiment.yaml has no list problem.private_applied, which c3-scaffold writes; "
+                              f"{RESCAFFOLD}. Nothing was changed.")
+    applied = {posixpath.normpath(p) for p in applied_field.value}
+    roots = [_from_root(e, p) for p in _list(e, "private") if p not in applied]
     layers = _list(e, "workspace")
     for where in ("starter/repo", "judge/original/repo"):
         base = out / where
         files = sorted(p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()) if base.is_dir() else []
         for name in files:
-            # We cannot tell from the folder which layer a file came from, so any layer that maps it inside a
-            # private entry is enough to refuse.
             if any(_is_private(e, posixpath.join(layer, name), roots) for layer in layers):
                 raise ExperimentError(f"{where}/{name} lies inside an entry of problem.private, and compile cannot move "
                                       f"files; {RESCAFFOLD}. Nothing was changed.")
     absent = e.problem.get("private_absent")
-    allowed = set(absent.value) if absent is not None and isinstance(absent.value, list) else set()
-    for entry in _list(e, "private"):
+    allowed = {posixpath.normpath(p) for p in absent.value} if absent is not None and absent.status != "unresolved" \
+        else set()
+    for entry in sorted(set(_list(e, "private")) | applied):
         if entry not in allowed and not (out / "judge" / "private" / posixpath.basename(entry)).exists():
-            raise ExperimentError(f"problem.private names {entry}, but judge/private/ of {out} does not hold it; "
-                                  "compile copies no repo files, so correct grader.private in the repo's task.yaml and "
-                                  f"{RESCAFFOLD}. Nothing was changed.")
+            raise ExperimentError(f"problem.private or problem.private_applied names {entry}, but judge/private/ of "
+                                  f"{out} does not hold it; compile copies no repo files, so correct grader.private in "
+                                  f"the repo's task.yaml and {RESCAFFOLD}. Nothing was changed.")
 
 
 def _coral_folders(e: Experiment) -> list[str]:
@@ -216,9 +223,10 @@ def _coral_notes(e: Experiment) -> list[str]:
     if private:
         notes.append(f"grader.private ({', '.join(private)}) is copied to judge/private/ and not given to agents.")
         absent = e.problem.get("private_absent")
-        if absent is not None and absent.value:
-            notes.append(f"judge/private/ holds nothing of {', '.join(map(str, absent.value))}: the repo does not have "
-                         "it, or every file of it was left out, so the grader may fail without it.")
+        shown = [p for p in _list(e, "private_absent") if p in private]
+        if shown:
+            notes.append(f"judge/private/ holds nothing of {', '.join(shown)} ({absent.why}), so the grader may fail "
+                         "without it.")
     workspace, secret = _lost(e, _list(e, "workspace")), _lost(e, private)
     if workspace:
         notes.append(f"Files of the workspace were left out: {', '.join(workspace)}. Agents and the evaluator do not "

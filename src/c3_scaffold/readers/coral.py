@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from c3_scaffold.blocks import conflicts, is_count, row
-from c3_scaffold.collect import COMPILED, DROPPED_FOLDER, copies_any, left_out
+from c3_scaffold.collect import COMPILED, DROPPED_FOLDER, collect, left_out
 from c3_scaffold.compiler import default_settings
 from c3_scaffold.deps import _pyproject, _requirement_name
 from c3_scaffold.model import RESCAFFOLD, Experiment, Field
@@ -160,15 +160,35 @@ def _private(r: _Reader) -> Field:
 
 
 def _private_absent(r: _Reader, private: Field) -> Field | None:
-    """The grader.private entries of which judge/private/ will hold nothing: the repo has no such path, or the writer's
-    rules leave out every file of it. compile allows exactly these to be absent from judge/private/."""
-    if private.status == "unresolved":
+    """The grader.private entries of which judge/private/ will hold nothing, decided by the writer's own walk of the
+    task folder (collect.collect): the repo has no such path, the entry lies below a folder the writer never enters
+    (a dropped or credential folder, a symbolic link), or the writer leaves out every file of it. compile allows
+    exactly these to be absent from judge/private/. The why names the reason for each entry."""
+    if private.status == "unresolved" or not private.value:
         return None
-    absent = [entry for entry in private.value if not copies_any(r.task_dir / entry)]
-    if not absent:
+    kept, left = collect(r.task_dir, r.root)
+    left_paths = [(entry.split("`")[1], entry.split("`: ", 1)[1]) for entry in left]
+    reasons = {}
+    for entry in private.value:
+        norm = posixpath.normpath(entry)
+        if any(k == norm or k.startswith(norm + "/") for k in kept):
+            continue
+        shown = rel(r.task_dir / norm, r.root)
+        above = next(((p, why) for p, why in left_paths if shown == p or shown.startswith(p + "/")), None)
+        reasons[entry] = ("not in the repo" if not os.path.lexists(r.task_dir / norm) else
+                          f"it lies at or below {above[0]}, {above[1]}" if above is not None else
+                          "every file of it is left out (see Files left out)")
+    if not reasons:
         return None
-    return field(absent, "read", private.source, "grader.private entries that the repo does not have, or whose every "
-                                                 "file is left out (problem.data names those files)")
+    return field(list(reasons), "read", private.source, "; ".join(f"{k}: {v}" for k, v in reasons.items()))
+
+
+def _private_applied(private: Field) -> Field:
+    """The grader.private entries that the scaffold kept out of starter/ (normalised). Written by c3-scaffold only:
+    compile trusts the layout for these entries and checks an entry added by hand against every file of starter/."""
+    entries = [posixpath.normpath(p) for p in private.value] if private.status != "unresolved" else []
+    return field(entries, "read", private.source,
+                 "the grader.private entries that c3-scaffold kept out of starter/; written by the tool, do not edit")
 
 
 def _workspace(r: _Reader) -> Field:
@@ -434,6 +454,7 @@ def read_coral(root: Path, c: Candidate, config: Path | None) -> Experiment:
         "private": _private(r),
         "workspace": workspace,
     }
+    problem["private_applied"] = _private_applied(problem["private"])
     absent = _private_absent(r, problem["private"])
     if absent is not None:
         problem["private_absent"] = absent
